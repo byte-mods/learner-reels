@@ -1,0 +1,299 @@
+{
+  "id": "m4",
+  "title": "Module 4: Profiling and the Roofline",
+  "description": "Find out whether a kernel is slow because of maths or memory, then prove it with a profiler.",
+  "topics": [
+    {
+      "id": "m4t1",
+      "title": "The roofline model",
+      "summary": "Plot a kernel against the compute and bandwidth ceilings to see its limit.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "The roofline model says a kernel can never run faster than the lower of two ceilings: the peak compute rate, and the memory bandwidth multiplied by the kernel's arithmetic intensity."
+        },
+        {
+          "type": "math",
+          "formula": "attainable FLOP/s = min( peak FLOP/s , bandwidth × I )\nI = FLOPs / bytes",
+          "note": "Below the ridge point, the kernel is memory-bound. Above it, compute-bound."
+        },
+        {
+          "type": "heading",
+          "text": "Ridge point"
+        },
+        {
+          "type": "math",
+          "formula": "ridge = peak FLOP/s / bandwidth",
+          "note": "Example: 60 TFLOP/s peak and 2 TB/s gives a ridge at 30 FLOP per byte."
+        },
+        {
+          "type": "text",
+          "text": "A matmul reuses data heavily, so it has high intensity and can be compute-bound. An elementwise add has about 1 FLOP per 12 bytes, so it is always memory-bound."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: placing a real kernel on the roofline"
+        },
+        {
+          "type": "text",
+          "text": "Suppose a kernel does 2 × 10¹⁰ FLOPs and moves 4 GB, and takes 5 ms. The GPU has peak 60 TFLOP/s and bandwidth 2 TB/s."
+        },
+        {
+          "type": "math",
+          "formula": "I = 2 × 10¹⁰ / 4 × 10⁹ = 5 FLOP/byte\nridge = 60 / 2 = 30 FLOP/byte → memory-bound\nmemory ceiling = 2 TB/s × 5 = 10 TFLOP/s\nachieved = 2 × 10¹⁰ / 0.005 s = 4 TFLOP/s = 40% of the memory ceiling",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The kernel is memory-bound and at 40% of its ceiling. The next step is reducing bytes moved or improving coalescing, not adding FLOPs."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Compare against the ceiling that matches the limit, not the global peak. A memory-bound kernel at 90% of the compute peak is impossible; check the intensity first."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "A kernel has intensity 1 FLOP/byte on a GPU with ridge point 30 FLOP/byte. Which limit applies?",
+          "options": [
+            "Compute-bound",
+            "Memory-bound",
+            "Neither: it is latency-free",
+            "Disk-bound"
+          ],
+          "answerIndex": 1,
+          "explanation": "Below the ridge point the bandwidth ceiling is the smaller one, so the kernel is memory-bound."
+        },
+        {
+          "prompt": "Peak is 60 TFLOP/s and bandwidth is 2 TB/s. What is the ridge point?",
+          "options": [
+            "30 FLOP/byte",
+            "120 FLOP/byte",
+            "0.03 FLOP/byte",
+            "2 FLOP/byte"
+          ],
+          "answerIndex": 0,
+          "explanation": "ridge = 60×10¹² / 2×10¹² = 30 FLOP/byte."
+        },
+        {
+          "prompt": "Why is an elementwise add always memory-bound?",
+          "options": [
+            "It has very high intensity",
+            "It does about one FLOP for every 12 bytes moved",
+            "It uses tensor cores",
+            "It has no memory traffic"
+          ],
+          "answerIndex": 1,
+          "explanation": "Each element reads two floats and writes one, but does just one addition."
+        }
+      ],
+      "video": {
+        "points": [
+          "The roofline shows the lower of two ceilings",
+          "Low intensity means memory-bound",
+          "Matmul has high intensity and can be compute-bound"
+        ],
+        "formula": "attainable = min(peak, BW × I)"
+      },
+      "hook": "A graph that shows whether a kernel is limited by maths or memory.",
+      "notes": [
+        "attainable = min(peak FLOP/s, bandwidth × intensity).",
+        "Intensity = FLOPs / bytes. Below the ridge point you are memory-bound.",
+        "Ridge = peak / bandwidth."
+      ]
+    },
+    {
+      "id": "m4t2",
+      "title": "Profiling with Nsight",
+      "summary": "Measure before you optimise: use Nsight Systems for the timeline and Nsight Compute for one kernel.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Nsight Systems shows the whole program timeline: CPU work, kernel launches, memcpy and idle gaps. Use it to find where time goes. Nsight Compute goes deep on one kernel: memory throughput, warp stalls, occupancy and roofline position."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "# Timeline of the whole program\nnsys profile -o report ./app\n\n# Deep metrics for one kernel\nncu --set full -k vecAdd ./app"
+        },
+        {
+          "type": "heading",
+          "text": "Optimisation loop"
+        },
+        {
+          "type": "text",
+          "text": "1. Measure the baseline. 2. Find the bottleneck with the profiler. 3. Change one thing. 4. Measure again. Never optimise a guess."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: reading a profile"
+        },
+        {
+          "type": "text",
+          "text": "A typical investigation: Nsight Systems shows a GPU idle gap of 30% between kernels. Nsight Compute on the slowest kernel shows high \"stall: long scoreboard\" (waiting on memory)."
+        },
+        {
+          "type": "math",
+          "formula": "Diagnosis chain:\n1) GPU idle gaps → CPU launch overhead or synchronisation → batch launches or use CUDA graphs\n2) Slow kernel with memory stalls → check coalescing and reuse (Module 3)\n3) Low occupancy → check registers and shared memory per block",
+          "note": "Decision tree"
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Profile a realistic input size and a warmed-up run; the first iteration includes compilation and allocation. Profiler overhead changes timing, so use the profiler to find the cause and plain timers to measure the speedup."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which tool shows a timeline of the whole program, including gaps between kernels?",
+          "options": [
+            "Nsight Systems",
+            "Nsight Compute",
+            "cudaMalloc",
+            "A text editor"
+          ],
+          "answerIndex": 0,
+          "explanation": "Nsight Systems gives the system-level timeline; Nsight Compute analyses individual kernels."
+        },
+        {
+          "prompt": "What is the right first step before optimising?",
+          "options": [
+            "Rewrite the kernel in assembly",
+            "Measure the baseline and find the bottleneck",
+            "Add more threads blindly",
+            "Delete the profiler"
+          ],
+          "answerIndex": 1,
+          "explanation": "Without measurement you cannot know what limits the program."
+        },
+        {
+          "prompt": "When would you reach for Nsight Compute?",
+          "options": [
+            "To see the CPU clock speed",
+            "To inspect one kernel's memory throughput and warp stalls",
+            "To compile the code",
+            "To manage git branches"
+          ],
+          "answerIndex": 1,
+          "explanation": "Nsight Compute reports detailed per-kernel metrics."
+        }
+      ],
+      "video": {
+        "points": [
+          "Nsight Systems: the whole program timeline",
+          "Nsight Compute: one kernel in detail",
+          "Measure, change one thing, measure again"
+        ],
+        "code": "ncu --set full -k vecAdd ./app"
+      },
+      "hook": "Stop guessing where your GPU time goes.",
+      "notes": [
+        "Nsight Systems: the whole-program timeline, including gaps.",
+        "Nsight Compute: one kernel in depth, including memory and stalls.",
+        "Loop: measure, change one thing, measure again."
+      ]
+    },
+    {
+      "id": "m4t3",
+      "title": "Streams and overlap",
+      "summary": "Overlap copies and compute using CUDA streams and pinned memory.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A CUDA stream is a queue of work that runs in order. Work in different streams can overlap. By splitting data into chunks and using two streams, you can copy chunk 2 to the GPU while chunk 1 computes."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "cudaStream_t s[2];\nfor (int i = 0; i < 2; ++i) cudaStreamCreate(&s[i]);\n\nfloat* h;\ncudaMallocHost(&h, bytes);      // pinned memory: needed for async copies\n\nfor (int c = 0; c < nChunks; ++c) {\n    int k = c % 2;\n    cudaMemcpyAsync(d[k], h + c * chunk, chunkBytes, cudaMemcpyHostToDevice, s[k]);\n    kernel<<<blocks, threads, 0, s[k]>>>(d[k], chunk);\n}"
+        },
+        {
+          "type": "math",
+          "formula": "time with overlap ≈ max(copy, compute) per chunk\ntime without ≈ copy + compute",
+          "note": "Overlap helps most when copy and compute take similar time."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: why two streams help"
+        },
+        {
+          "type": "text",
+          "text": "Four chunks, each needing a copy of 4 ms and compute of 4 ms, with two streams alternating buffers."
+        },
+        {
+          "type": "math",
+          "formula": "serial: 4 × (4 + 4) = 32 ms\ntwo streams: copy of chunk 1 (4 ms), then each stage overlaps copy k+1 with compute k\n  total ≈ 4 + 4 × 4 = 20 ms",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Overlap only works when the two engines are independent: the copy engine and the compute units run at the same time. If your compute is much shorter than copy, the copies dominate and more streams will not help."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Using pageable host memory silently makes cudaMemcpyAsync synchronous. Also avoid default-stream synchronisation between streams, which serialises them without any error."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does a CUDA stream provide?",
+          "options": [
+            "A queue of work that runs in order",
+            "A way to store data on disk",
+            "A compiler",
+            "A faster CPU"
+          ],
+          "answerIndex": 0,
+          "explanation": "Work in one stream runs in order; different streams can overlap."
+        },
+        {
+          "prompt": "Why use pinned host memory for async copies?",
+          "options": [
+            "It makes the CPU faster",
+            "Async copies need page-locked memory to run without blocking",
+            "It removes the need for cudaMalloc",
+            "It compresses the data"
+          ],
+          "answerIndex": 1,
+          "explanation": "Pinned (page-locked) memory lets the copy engine transfer data directly while the CPU continues."
+        },
+        {
+          "prompt": "If copy takes 4 ms and compute takes 4 ms per chunk, roughly how long do 8 overlapped chunks take?",
+          "options": [
+            "64 ms",
+            "32 ms",
+            "36 ms",
+            "8 ms"
+          ],
+          "answerIndex": 2,
+          "explanation": "Pipelined: one copy starts it, then each stage takes max(copy, compute) = 4 ms. Total ≈ 4 + 8×4 = 36 ms, versus 64 ms without overlap."
+        }
+      ],
+      "video": {
+        "points": [
+          "A stream is an in-order queue of GPU work",
+          "Use pinned memory for async copies",
+          "Overlap copy and compute with two or more streams"
+        ],
+        "code": "cudaMemcpyAsync(d, h, bytes, cudaMemcpyHostToDevice, s);"
+      },
+      "hook": "Make the GPU copy the next batch while it computes the current one.",
+      "notes": [
+        "A stream is an in-order queue. Different streams can overlap.",
+        "Async copies need pinned host memory.",
+        "Pipeline time ≈ max(copy, compute) per chunk, after the first copy."
+      ]
+    }
+  ]
+}

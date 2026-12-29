@@ -1,0 +1,291 @@
+{
+  "id": "m10",
+  "title": "Module 10: Advanced GPU Systems",
+  "description": "Mixed-precision training, collective communication across many GPUs, and the production libraries.",
+  "topics": [
+    {
+      "id": "m10t1",
+      "title": "Mixed-precision training and loss scaling",
+      "summary": "Train in FP16 or BF16 while keeping FP32 master weights, and why loss scaling stops tiny gradients vanishing.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Mixed-precision training keeps an FP32 copy of the weights (the master weights), runs the forward and backward passes in FP16 or BF16 for speed, and applies the update in FP32. FP16 has a small range, so small gradients underflow to zero. Loss scaling multiplies the loss by a factor S before the backward pass and divides the gradients by S afterwards."
+        },
+        {
+          "type": "math",
+          "formula": "∇_scaled = S · ∇L   (computed in FP16)\n∇ = ∇_scaled / S   (applied to FP32 master weights)\nDynamic scaling: halve S on overflow (inf or NaN), double S after N clean steps",
+          "note": "BF16 has FP32's exponent range, so it usually needs no loss scaling."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "scaler = torch.cuda.amp.GradScaler()\nwith torch.autocast(\"cuda\", dtype=torch.float16):\n    loss = model(x).loss\nscaler.scale(loss).backward()\nscaler.step(optimizer)\nscaler.update()"
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: why loss scaling works"
+        },
+        {
+          "type": "text",
+          "text": "A gradient of 1e-8 underflows to zero in FP16, whose smallest subnormal is about 6e-8. Scale the loss by S = 1024."
+        },
+        {
+          "type": "math",
+          "formula": "scaled gradient = 1024 × 1e-8 ≈ 1.0e-5, representable in FP16\nafter the backward pass, divide by 1024 in FP32 → 1e-8 is recovered for the update\nif the scaled gradient overflows (inf or NaN), skip the step and halve S",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The scale only has to lift gradients out of the underflow zone without pushing large ones past the maximum FP16 value. Dynamic scaling finds that balance automatically during training."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Gradient clipping must be applied after unscaling, otherwise the threshold means something different. Also check for NaNs before the optimiser step: a silent NaN can corrupt weights for many steps."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Why keep FP32 master weights in mixed-precision training?",
+          "options": [
+            "Small updates would be lost to FP16 rounding if applied in FP16",
+            "FP32 is faster",
+            "The GPU cannot store FP16",
+            "It removes the forward pass"
+          ],
+          "answerIndex": 0,
+          "explanation": "With FP16 weights, a small update can round to zero. The FP32 copy accumulates those updates accurately."
+        },
+        {
+          "prompt": "What problem does loss scaling solve?",
+          "options": [
+            "Gradients underflowing to zero in FP16",
+            "The batch size is too small",
+            "The model is too large",
+            "The tokenizer is slow"
+          ],
+          "answerIndex": 0,
+          "explanation": "Multiplying the loss by S moves tiny gradients into the representable FP16 range."
+        },
+        {
+          "prompt": "Why is BF16 often used without loss scaling?",
+          "options": [
+            "It has the same exponent range as FP32, so gradients rarely underflow",
+            "It has more mantissa bits than FP32",
+            "It stores weights as integers",
+            "It removes the backward pass"
+          ],
+          "answerIndex": 0,
+          "explanation": "The 8-bit exponent of BF16 matches FP32, so the range problem mostly disappears."
+        }
+      ],
+      "video": {
+        "points": [
+          "Keep FP32 master weights",
+          "Multiply the loss by S to avoid underflow",
+          "BF16 usually needs no loss scaling"
+        ],
+        "formula": "∇ = (S·∇L) / S"
+      },
+      "hook": "Why training in FP16 can silently lose your gradients.",
+      "notes": [
+        "Keep FP32 master weights so small updates are not rounded away.",
+        "Loss scaling multiplies the loss by S before the backward pass, then divides by S.",
+        "BF16 has FP32's exponent range, so it usually needs no scaling."
+      ]
+    },
+    {
+      "id": "m10t2",
+      "title": "Collective communication: all-reduce maths",
+      "summary": "Ring all-reduce moves a predictable amount of data, which lets you predict scaling.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "When training on many GPUs, each GPU computes gradients on its own data, and then all GPUs must sum them. This is an all-reduce. The ring algorithm splits the data into N chunks and passes them around a ring in two phases: reduce-scatter and all-gather."
+        },
+        {
+          "type": "math",
+          "formula": "data sent per GPU = 2 × (N−1)/N × S   (S = message size)\ntime ≈ 2(N−1)/N × S / bandwidth + latency terms",
+          "note": "The per-GPU traffic stays close to 2S no matter how many GPUs you add. That is why ring all-reduce scales well."
+        },
+        {
+          "type": "text",
+          "text": "Latency terms grow with the number of steps, so very small messages scale badly. Overlapping communication with the backward pass hides much of the cost."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: ring all-reduce in four GPUs"
+        },
+        {
+          "type": "text",
+          "text": "Four GPUs each hold a gradient vector split into four chunks. Reduce-scatter then all-gather."
+        },
+        {
+          "type": "math",
+          "formula": "step 1-3 (reduce-scatter): each GPU passes one chunk around the ring and adds it, so after 3 steps each GPU holds one fully summed chunk\nstep 4-6 (all-gather): the summed chunks circulate until every GPU has all four\ndata sent per GPU = 2 × (4−1)/4 × S = 1.5 S\nfor N = 1024 GPUs: 2 × 1023/1024 × S ≈ 2S",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Per-GPU traffic is nearly constant as you add GPUs, but the number of steps grows with N, so latency terms grow. This is why large clusters use hierarchical or tree-based variants for small messages."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Bandwidth is not the only cost: latency per step matters for small tensors, and mismatched network topology can dominate. Measure all-reduce time on your actual cluster before deciding on the algorithm."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "In a ring all-reduce, what does the total data sent per GPU approach as N grows?",
+          "options": [
+            "About 2S",
+            "About S/N",
+            "About N·S",
+            "Zero"
+          ],
+          "answerIndex": 0,
+          "explanation": "2(N−1)/N × S tends to 2S, so per-GPU traffic barely grows with the number of GPUs."
+        },
+        {
+          "prompt": "What are the two phases of ring all-reduce?",
+          "options": [
+            "Reduce-scatter then all-gather",
+            "Compile then run",
+            "Encode then decode",
+            "Load then store"
+          ],
+          "answerIndex": 0,
+          "explanation": "Reduce-scatter gives each GPU a summed chunk; all-gather shares the complete result."
+        },
+        {
+          "prompt": "Why does overlapping communication with the backward pass help?",
+          "options": [
+            "It hides the time spent moving gradients",
+            "It removes the need for gradients",
+            "It doubles the batch size",
+            "It uses less memory"
+          ],
+          "answerIndex": 0,
+          "explanation": "Gradients for early layers can be sent while later layers are still computing."
+        }
+      ],
+      "video": {
+        "points": [
+          "Each GPU sends about 2S, however many GPUs",
+          "Reduce-scatter, then all-gather",
+          "Overlap communication with the backward pass"
+        ],
+        "formula": "2(N−1)/N × S"
+      },
+      "hook": "Why adding more GPUs barely increases all-reduce traffic.",
+      "notes": [
+        "Ring all-reduce: reduce-scatter, then all-gather.",
+        "Data sent per GPU = 2(N−1)/N × S, which tends to 2S.",
+        "Overlap communication with the backward pass to hide the cost."
+      ]
+    },
+    {
+      "id": "m10t3",
+      "title": "Using production libraries: cuBLAS, CUTLASS and NCCL",
+      "summary": "Know what to call instead of writing everything yourself, and when to drop down to custom code.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "For production work, call tuned libraries first. cuBLAS provides matrix multiplies, cuDNN covers convolutions and attention, NCCL handles multi-GPU collectives, and CUTLASS is a template library for writing custom tensor-core kernels. Write your own kernel only when the library does not cover a fused pattern you need, and always benchmark against the library first."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "// cuBLAS SGEMM: C = alpha*A*B + beta*C (column-major)\ncublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, M, N, K,\n            &alpha, dA, M, dB, K, &beta, dC, M);"
+        },
+        {
+          "type": "math",
+          "formula": "A library kernel is the baseline. Your custom kernel must beat it by a measured margin to justify its maintenance cost.",
+          "note": ""
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: reading a library call"
+        },
+        {
+          "type": "text",
+          "text": "The cuBLAS call from the lesson computes C = α·A·B + β·C for column-major matrices. Work out the leading dimensions for row-major data."
+        },
+        {
+          "type": "math",
+          "formula": "column-major A (M×K): leading dimension lda = M\nrow-major data is the transpose of column-major, so to use cuBLAS with row-major C = A·B,\n  compute Cᵀ = Bᵀ·Aᵀ by passing the buffers in swapped order and leading dimensions = row length",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Most cuBLAS bugs are layout bugs: the numbers are right, but they describe the transpose of what you expected. Work through one small matrix on paper before trusting a call."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Using the wrong data type or compute type silently changes precision and speed. Check the math mode and the tensor-core flags, and time the call against a known baseline."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which library provides multi-GPU collective operations such as all-reduce?",
+          "options": [
+            "NCCL",
+            "cuBLAS",
+            "Triton",
+            "Nsight Systems"
+          ],
+          "answerIndex": 0,
+          "explanation": "NCCL implements the collectives used in multi-GPU training."
+        },
+        {
+          "prompt": "What should you do before writing a custom matmul kernel?",
+          "options": [
+            "Benchmark the tuned library first",
+            "Delete the library",
+            "Use only CPU code",
+            "Skip measurement"
+          ],
+          "answerIndex": 0,
+          "explanation": "Tuned libraries set a strong baseline; a custom kernel must beat it to be worth keeping."
+        },
+        {
+          "prompt": "cuBLAS is column-major. What does that mean for the leading dimension argument?",
+          "options": [
+            "It gives the stride between columns, so you must pass the matrix layout correctly",
+            "It is ignored",
+            "It sets the batch size",
+            "It must always be 1"
+          ],
+          "answerIndex": 0,
+          "explanation": "Passing the wrong leading dimension reads the wrong elements; the layout has to match."
+        }
+      ],
+      "video": {
+        "points": [
+          "Call tuned libraries first",
+          "cuBLAS for matmul, NCCL for multi-GPU",
+          "Write custom kernels only when they beat the library"
+        ],
+        "code": "cublasSgemm(handle, ...)"
+      },
+      "hook": "The libraries that power almost all production AI kernels.",
+      "notes": [
+        "cuBLAS: matrix multiply. NCCL: multi-GPU collectives. CUTLASS: custom tensor-core kernels.",
+        "Benchmark the library first; write your own kernel only if it wins.",
+        "cuBLAS is column-major: the leading dimension must match the layout."
+      ]
+    }
+  ]
+}

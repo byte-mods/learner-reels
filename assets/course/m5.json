@@ -1,0 +1,301 @@
+{
+  "id": "m5",
+  "title": "Module 5: Triton",
+  "description": "Write GPU kernels in Python with Triton, from a vector add to autotuned matmul.",
+  "topics": [
+    {
+      "id": "m5t1",
+      "title": "The Triton programming model",
+      "summary": "Triton programs work on blocks of data, not single threads.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Triton lets you write GPU kernels in Python. Unlike CUDA, you do not reason about individual threads. You write a program that handles a block of elements, and Triton maps the block onto threads and registers for you."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "import triton\nimport triton.language as tl\n\n@triton.jit\ndef add_kernel(x_ptr, y_ptr, out_ptr, n, BLOCK: tl.constexpr):\n    pid = tl.program_id(axis=0)                  # which block am I?\n    offs = pid * BLOCK + tl.arange(0, BLOCK)     # element offsets\n    mask = offs < n                              # guard the tail\n    x = tl.load(x_ptr + offs, mask=mask)\n    y = tl.load(y_ptr + offs, mask=mask)\n    tl.store(out_ptr + offs, x + y, mask=mask)"
+        },
+        {
+          "type": "heading",
+          "text": "Launching"
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "grid = lambda meta: (triton.cdiv(n, meta[\"BLOCK\"]),)\nadd_kernel[grid](x, y, out, n, BLOCK=1024)"
+        },
+        {
+          "type": "math",
+          "formula": "programs = ⌈N / BLOCK⌉",
+          "note": "BLOCK is a compile-time constant (tl.constexpr), so Triton can specialise the code for it."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a Triton program for one block"
+        },
+        {
+          "type": "text",
+          "text": "Take BLOCK = 4 and N = 10, so the grid has ⌈10/4⌉ = 3 programs. Trace the offsets and masks by hand."
+        },
+        {
+          "type": "math",
+          "formula": "program 0: offs = [0,1,2,3],  mask = [T,T,T,T]\nprogram 1: offs = [4,5,6,7],  mask = [T,T,T,T]\nprogram 2: offs = [8,9,10,11], mask = [T,T,F,F]  → elements 10 and 11 are not touched",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Each program owns one block of outputs. The mask is what stops program 2 from reading past element 9. Triton does not warn you when a mask is missing, so the bug shows up as wrong results or a crash."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "BLOCK must be a power of two for many operations, and it should be a constexpr so the compiler can specialise. Changing BLOCK changes the compiled kernel, which triggers a recompile, so do not rebuild it inside a timing loop."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is the basic unit of work in a Triton kernel?",
+          "options": [
+            "A single thread",
+            "A program that operates on a block of elements",
+            "A warp of 32 threads only",
+            "A CPU core"
+          ],
+          "answerIndex": 1,
+          "explanation": "Triton programs operate on blocks of data; the compiler maps them onto threads."
+        },
+        {
+          "prompt": "What does tl.program_id(0) return?",
+          "options": [
+            "The GPU model",
+            "The index of this program along axis 0",
+            "The number of elements",
+            "The thread index inside a warp"
+          ],
+          "answerIndex": 1,
+          "explanation": "It identifies which block of work this program instance handles."
+        },
+        {
+          "prompt": "Why does the mask matter in add_kernel?",
+          "options": [
+            "It speeds up the add",
+            "It stops the last block reading or writing past the array end",
+            "It converts floats to ints",
+            "It is only for debugging"
+          ],
+          "answerIndex": 1,
+          "explanation": "When N is not a multiple of BLOCK, the final block would otherwise run off the end of the arrays."
+        }
+      ],
+      "video": {
+        "points": [
+          "Triton kernels work on blocks of elements",
+          "tl.program_id picks this block",
+          "A mask guards the tail of the array"
+        ],
+        "code": "offs = pid * BLOCK + tl.arange(0, BLOCK)"
+      },
+      "hook": "Write a GPU kernel in Python, without thinking about threads.",
+      "notes": [
+        "Triton programs operate on blocks of elements, not single threads.",
+        "tl.program_id picks the block; tl.arange gives the offsets.",
+        "Use a mask for the tail, and a tl.constexpr for block size."
+      ]
+    },
+    {
+      "id": "m5t2",
+      "title": "Writing a fused softmax in Triton",
+      "summary": "Fuse several passes into one kernel to cut memory traffic.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Softmax on a row needs a max, then exponentials, then a sum, then a division. Done naively, each step reads and writes memory. A fused kernel loads the row once, does everything in registers and writes once. Fewer memory passes means a faster kernel."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "@triton.jit\ndef softmax_kernel(out_ptr, in_ptr, n_cols, BLOCK: tl.constexpr):\n    row = tl.program_id(0)\n    cols = tl.arange(0, BLOCK)\n    mask = cols < n_cols\n    x = tl.load(in_ptr + row * n_cols + cols, mask=mask, other=-float(\"inf\"))\n    x = x - tl.max(x, axis=0)          # subtract max for numerical stability\n    num = tl.exp(x)\n    y = num / tl.sum(num, axis=0)\n    tl.store(out_ptr + row * n_cols + cols, y, mask=mask)"
+        },
+        {
+          "type": "math",
+          "formula": "softmax(x)_i = exp(x_i − max x) / Σ_j exp(x_j − max x)",
+          "note": "Subtracting the max does not change the result but stops exp from overflowing."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: softmax by hand on a row"
+        },
+        {
+          "type": "text",
+          "text": "Row x = [1, 2, 3]. Direct exp gives [2.72, 7.39, 20.09]. Scaling the input by 1000 shows why the max subtraction matters."
+        },
+        {
+          "type": "math",
+          "formula": "x = [1, 2, 3]:       m = 3, exp(x − m) = [0.135, 0.368, 1] → sum 1.503 → softmax ≈ [0.090, 0.245, 0.665]\nx = [1000, 2000, 3000]: exp(x) overflows in FP32 (exp(89) is already infinite)\n                       with m subtracted: exp([−2000, −1000, 0]) = [0, 0, 1] → softmax = [0, 0, 1]  correct, no overflow",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Subtracting the max keeps every exponent at or below zero, so exp never overflows, and the result is mathematically identical because the factor exp(m) cancels between numerator and denominator."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Masked positions set to minus infinity must be handled: if an entire row is masked, the max is minus infinity and the subtraction gives NaN. Guard that case explicitly in attention kernels."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Why subtract the row maximum before exp in softmax?",
+          "options": [
+            "To make the output sum to 2",
+            "To avoid overflow in exp without changing the result",
+            "To sort the row",
+            "To convert to integers"
+          ],
+          "answerIndex": 1,
+          "explanation": "exp(x − m) / Σ exp(x_j − m) equals the original softmax, but the exponents stay small."
+        },
+        {
+          "prompt": "What is the main benefit of fusing softmax into one kernel?",
+          "options": [
+            "It removes the need for a mask",
+            "It reads and writes the row fewer times",
+            "It uses more memory",
+            "It runs on the CPU"
+          ],
+          "answerIndex": 1,
+          "explanation": "Fewer passes over global memory means less bandwidth used, and memory-bound kernels speed up."
+        },
+        {
+          "prompt": "Which Triton call reduces a block to one value?",
+          "options": [
+            "tl.load",
+            "tl.max or tl.sum",
+            "tl.store",
+            "tl.constexpr"
+          ],
+          "answerIndex": 1,
+          "explanation": "tl.max and tl.sum reduce a block along an axis."
+        }
+      ],
+      "video": {
+        "points": [
+          "Naive softmax makes several memory passes",
+          "Fused: load once, compute in registers, store once",
+          "Subtract the max for numerical stability"
+        ],
+        "formula": "softmax(x)_i = exp(x_i − max) / Σ exp(x_j − max)"
+      },
+      "hook": "Fusing softmax into one kernel: read once, write once.",
+      "notes": [
+        "softmax(x)ᵢ = exp(xᵢ − max) / Σ exp(xⱼ − max).",
+        "Subtracting the max stops overflow and does not change the result.",
+        "Fusion cuts memory passes, and memory-bound kernels speed up with fewer passes."
+      ]
+    },
+    {
+      "id": "m5t3",
+      "title": "Tiled matmul and autotuning",
+      "summary": "Write a blocked matrix multiply and let Triton search for the fastest tile sizes.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A matmul kernel loads tiles of A and B, accumulates a tile of C, and loops over the K dimension. Tile sizes change speed a lot, and the best value depends on the GPU. The @triton.autotune decorator tries several configurations and keeps the fastest."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "@triton.autotune(\n    configs=[\n        triton.Config({\"BM\": 128, \"BN\": 128, \"BK\": 32}, num_warps=4),\n        triton.Config({\"BM\": 64,  \"BN\": 64,  \"BK\": 32}, num_warps=2),\n    ],\n    key=[\"M\", \"N\", \"K\"],\n)\n@triton.jit\ndef matmul_kernel(a, b, c, M, N, K, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\n    pid_m = tl.program_id(0)\n    pid_n = tl.program_id(1)\n    rm = pid_m * BM + tl.arange(0, BM)\n    rn = pid_n * BN + tl.arange(0, BN)\n    rk = tl.arange(0, BK)\n    acc = tl.zeros((BM, BN), dtype=tl.float32)\n    for k in range(0, K, BK):\n        a_tile = tl.load(a + rm[:, None] * K + (k + rk)[None, :], mask=(rm[:, None] < M) & ((k + rk)[None, :] < K), other=0.0)\n        b_tile = tl.load(b + (k + rk)[:, None] * N + rn[None, :], mask=((k + rk)[:, None] < K) & (rn[None, :] < N), other=0.0)\n        acc += tl.dot(a_tile, b_tile)\n    tl.store(c + rm[:, None] * N + rn[None, :], acc, mask=(rm[:, None] < M) & (rn[None, :] < N))"
+        },
+        {
+          "type": "math",
+          "formula": "FLOPs for C = A·B (M×K by K×N) = 2·M·N·K",
+          "note": "Use this to convert measured time into TFLOP/s and compare with the peak."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: the tile loop"
+        },
+        {
+          "type": "text",
+          "text": "For C = A·B with M = N = K = 1024 and tiles BM = BN = 128, BK = 32, count the work."
+        },
+        {
+          "type": "math",
+          "formula": "programs = (1024/128) × (1024/128) = 64\nk-loop iterations per program = 1024 / 32 = 32\nFLOPs per program = 2 × 128 × 128 × 1024 = 33.5 MFLOP\ntotal = 64 × 33.5 MFLOP = 2.1 GFLOP = 2 × 1024³ ✓",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Every output tile is independent, so the grid parallelises over (M/BM) × (N/BN) programs, while the K loop runs inside each program and reuses the loaded tiles."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Autotune keys must include the shapes that change the best config (M, N, K). If you benchmark only one shape, the chosen config may be slow for others. Check that tl.dot receives tile shapes it supports for the dtype you use."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does @triton.autotune do?",
+          "options": [
+            "Compiles the kernel to CPU code",
+            "Benchmarks several configurations and keeps the fastest",
+            "Removes masks",
+            "Converts the matrix to int8"
+          ],
+          "answerIndex": 1,
+          "explanation": "Autotune tries each configuration for the given key and caches the best."
+        },
+        {
+          "prompt": "How many FLOPs does an M×K by K×N matmul need?",
+          "options": [
+            "M·N·K",
+            "2·M·N·K",
+            "M + N + K",
+            "2·M·N"
+          ],
+          "answerIndex": 1,
+          "explanation": "Each output element needs K multiply-adds, which is 2K FLOPs per element over M·N elements."
+        },
+        {
+          "prompt": "Why is tl.dot useful in the matmul kernel?",
+          "options": [
+            "It loads data from disk",
+            "It maps the tile product onto fast matrix units",
+            "It sorts the tiles",
+            "It replaces the loop"
+          ],
+          "answerIndex": 1,
+          "explanation": "tl.dot uses tensor-core style matrix instructions when the shapes and types allow."
+        }
+      ],
+      "video": {
+        "points": [
+          "Load tiles of A and B, accumulate a tile of C",
+          "Tile sizes change speed and depend on the GPU",
+          "Autotune searches configurations automatically"
+        ],
+        "formula": "FLOPs = 2·M·N·K"
+      },
+      "hook": "How Triton matmul gets close to cuBLAS speed.",
+      "notes": [
+        "Load tiles of A and B, accumulate a tile of C, loop over K.",
+        "FLOPs of an M×K by K×N matmul = 2·M·N·K.",
+        "@triton.autotune picks the fastest tile sizes for your GPU."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,391 @@
+{
+  "id": "m11",
+  "title": "Module 11: Proof-Level Maths for ML",
+  "description": "Derive the gradients, the softmax Jacobian, the diffusion ELBO and the convergence of SGD yourself.",
+  "topics": [
+    {
+      "id": "m11t1",
+      "title": "The softmax Jacobian",
+      "summary": "Derive the gradient of softmax, the step every attention and classifier backward pass needs.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Let p = softmax(z), so p_i = exp(z_i) / Σ_j exp(z_j). Differentiate with respect to z_j. The quotient rule gives two cases, i = j and i ≠ j, which combine into one compact formula."
+        },
+        {
+          "type": "math",
+          "formula": "∂p_i/∂z_j = p_i (δ_ij − p_j)\nJacobian J = diag(p) − p pᵀ",
+          "note": "δ_ij is 1 when i = j and 0 otherwise. The matrix J is symmetric and its rows sum to zero, because the outputs always sum to 1."
+        },
+        {
+          "type": "heading",
+          "text": "Derivation"
+        },
+        {
+          "type": "text",
+          "text": "For i = j: ∂p_i/∂z_i = p_i − p_i² = p_i(1 − p_i). For i ≠ j: ∂p_i/∂z_j = −p_i p_j. Both cases match p_i(δ_ij − p_j)."
+        },
+        {
+          "type": "text",
+          "text": "Consequence for backprop: given upstream gradient g = ∂L/∂p, the gradient to the logits is ∂L/∂z = p ⊙ (g − (gᵀp)·1). This costs O(n), with no need to form the full Jacobian."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: softmax Jacobian on a small vector"
+        },
+        {
+          "type": "text",
+          "text": "Take p = [0.2, 0.8]. Compute the Jacobian and check the zero row sums."
+        },
+        {
+          "type": "math",
+          "formula": "J = diag(p) − p pᵀ\ndiag(p) = [[0.2, 0], [0, 0.8]]\np pᵀ = [[0.04, 0.16], [0.16, 0.64]]\nJ = [[0.16, −0.16], [−0.16, 0.16]]\nrow sums: 0.16 − 0.16 = 0 ✓   and  −0.16 + 0.16 = 0 ✓",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The Jacobian is symmetric and singular: the all-ones direction is in its null space, which reflects that adding a constant to all logits leaves softmax unchanged."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Cross-entropy with softmax simplifies to p − y for the logits gradient. Implementing softmax backward separately and then multiplying by the cross-entropy gradient gives the same answer but more work; use the fused form when you can."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is ∂p_i/∂z_j for i ≠ j?",
+          "options": [
+            "−p_i p_j",
+            "p_i p_j",
+            "p_i(1 − p_i)",
+            "0"
+          ],
+          "answerIndex": 0,
+          "explanation": "The shared denominator makes every off-diagonal entry −p_i p_j."
+        },
+        {
+          "prompt": "Why do the rows of the softmax Jacobian sum to zero?",
+          "options": [
+            "Because softmax outputs always sum to 1, so their total change is zero",
+            "Because the rows are empty",
+            "Because the exponent is zero",
+            "Because the Jacobian is diagonal"
+          ],
+          "answerIndex": 0,
+          "explanation": "If the outputs sum to a constant, the sum of their derivatives is zero."
+        },
+        {
+          "prompt": "Why can backprop through softmax avoid forming the full Jacobian?",
+          "options": [
+            "The gradient to the logits can be computed as p ⊙ (g − (gᵀp)·1) in O(n)",
+            "The Jacobian is always the identity",
+            "Softmax has no gradient",
+            "The GPU ignores it"
+          ],
+          "answerIndex": 0,
+          "explanation": "The product with the Jacobian collapses to a vector operation, saving an O(n²) matrix."
+        }
+      ],
+      "video": {
+        "points": [
+          "∂p_i/∂z_j = p_i(δ_ij − p_j)",
+          "The Jacobian is diag(p) − ppᵀ",
+          "Backprop needs only a vector product, O(n)"
+        ],
+        "formula": "J = diag(p) − p pᵀ"
+      },
+      "hook": "Derive the gradient of softmax, the step inside attention and classifiers.",
+      "notes": [
+        "∂pᵢ/∂zⱼ = pᵢ(δᵢⱼ − pⱼ).",
+        "The Jacobian is diag(p) − ppᵀ, and its rows sum to zero.",
+        "Backprop needs only a vector product: ∂L/∂z = p ⊙ (g − (gᵀp)·1)."
+      ]
+    },
+    {
+      "id": "m11t2",
+      "title": "Gradients of attention, by hand",
+      "summary": "Derive the gradients of scaled dot-product attention, so you can check any custom backward pass.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Let S = QKᵀ/√d, P = softmax(S) row by row, and O = PV. Given the upstream gradient dO, the chain rule gives gradients for V, P, S and then Q and K."
+        },
+        {
+          "type": "math",
+          "formula": "dV = Pᵀ dO\ndP = dO Vᵀ\ndS = P ⊙ (dP − rowsum(dP ⊙ P))   (softmax backward, row by row)\ndQ = dS K / √d\ndK = dSᵀ Q / √d",
+          "note": "The term rowsum(dP ⊙ P) is the softmax Jacobian from the previous topic, applied row by row."
+        },
+        {
+          "type": "text",
+          "text": "FlashAttention recomputes P in the backward pass rather than storing it. It stores only the output and the softmax normaliser, trading some extra FLOPs for much less memory."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: gradient check for attention"
+        },
+        {
+          "type": "text",
+          "text": "Attention backward is easy to get wrong. Verify it numerically on a tiny example before using it."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "# compare analytic dQ with central finite differences\neps = 1e-4\nfor each element (i, j) of Q:\n    numeric = (loss(Q + eps*E_ij) - loss(Q - eps*E_ij)) / (2*eps)\n    assert abs(numeric - dQ[i, j]) < 1e-3 * max(1, abs(numeric))"
+        },
+        {
+          "type": "text",
+          "text": "Central differences have error of order eps², so this check is accurate for smooth losses. Passing the check on random small inputs is strong evidence the backward pass is right."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Use float64 for the check, since float32 rounding makes finite differences noisy. Check with several random seeds, and include the 1/√d scale in the forward pass you differentiate."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which expression gives the gradient with respect to V?",
+          "options": [
+            "Pᵀ dO",
+            "dO Vᵀ",
+            "dS K",
+            "QKᵀ"
+          ],
+          "answerIndex": 0,
+          "explanation": "Since O = PV, ∂L/∂V = Pᵀ ∂L/∂O."
+        },
+        {
+          "prompt": "What does the term rowsum(dP ⊙ P) come from?",
+          "options": [
+            "The softmax Jacobian applied row by row",
+            "The bias",
+            "The learning rate",
+            "The tokenizer"
+          ],
+          "answerIndex": 0,
+          "explanation": "It is the correction term from differentiating the softmax."
+        },
+        {
+          "prompt": "Why does FlashAttention recompute P in the backward pass?",
+          "options": [
+            "To save memory by not storing the full N×N matrix",
+            "Because P is random",
+            "To make the gradient larger",
+            "Because the backward pass is optional"
+          ],
+          "answerIndex": 0,
+          "explanation": "Recomputing trades extra FLOPs for much less memory traffic and storage."
+        }
+      ],
+      "video": {
+        "points": [
+          "O = PV gives dV = Pᵀ dO",
+          "Softmax backward needs the row sums",
+          "FlashAttention recomputes P to save memory"
+        ],
+        "formula": "dS = P ⊙ (dP − rowsum(dP ⊙ P))"
+      },
+      "hook": "The attention backward pass, derived by hand.",
+      "notes": [
+        "O = PV gives dV = Pᵀ dO.",
+        "dS = P ⊙ (dP − rowsum(dP ⊙ P)) is the softmax backward.",
+        "FlashAttention recomputes P in the backward pass to save memory."
+      ]
+    },
+    {
+      "id": "m11t3",
+      "title": "The ELBO and the diffusion training loss",
+      "summary": "Derive why the diffusion loss is a variational bound on the log-likelihood.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A diffusion model defines a generative model p_θ(x₀) and approximates the true posterior q(x₁:T | x₀) with a forward noising process. Jensen's inequality gives a lower bound on the log-likelihood, the evidence lower bound (ELBO). Rewriting the ELBO as a sum of KL divergences shows that each step compares two Gaussians."
+        },
+        {
+          "type": "math",
+          "formula": "log p_θ(x₀) ≥ E_q[ log p(x_T) + Σ_t log p_θ(x_{t−1}|x_t)/q(x_t|x_{t−1}) ]\n= −L_T − Σ_{t>1} L_{t−1} + const\nL_{t−1} = E[ KL( q(x_{t−1}|x_t,x₀) ‖ p_θ(x_{t−1}|x_t) ) ]",
+          "note": "Each KL between Gaussians has a closed form. Parameterising the mean by predicted noise turns the sum into the simple MSE loss from Module 8."
+        },
+        {
+          "type": "text",
+          "text": "Dropping the per-step weights gives the simple loss used in practice. It is not the exact bound, but it trains better and matches the ELBO up to weighting."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: the closed-form noisy sample"
+        },
+        {
+          "type": "text",
+          "text": "Because each forward step is Gaussian, the distribution of x_t given x₀ is Gaussian with mean √ᾱ_t x₀ and variance (1 − ᾱ_t)."
+        },
+        {
+          "type": "math",
+          "formula": "q(x_t | x₀) = N(x_t; √ᾱ_t x₀, (1 − ᾱ_t) I)\nproof sketch: composing Gaussian steps adds means and variances, which gives ᾱ_t = Π α_s\nso training can sample any t directly, which is what makes the MSE loss cheap to compute",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The closed form is why diffusion training is practical: one forward pass per sample, at a random t, instead of simulating every step."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "The variational bound is not the training loss used in practice. Reporting likelihoods from the simple loss as if they were exact bounds is a common mistake; treat them as approximations."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Why is the diffusion objective called a variational bound?",
+          "options": [
+            "It is a lower bound on the log-likelihood, derived with Jensen's inequality",
+            "It is an upper bound on the image size",
+            "It is a bound on the learning rate",
+            "It has no mathematical meaning"
+          ],
+          "answerIndex": 0,
+          "explanation": "Jensen's inequality gives log p ≥ E[...], so maximising the bound pushes the likelihood up."
+        },
+        {
+          "prompt": "What is each per-step term in the ELBO comparing?",
+          "options": [
+            "Two Gaussians via KL divergence",
+            "Two tokenizers",
+            "Two learning rates",
+            "Two GPUs"
+          ],
+          "answerIndex": 0,
+          "explanation": "Each step compares the true reverse-step posterior with the learned Gaussian."
+        },
+        {
+          "prompt": "Why is the simple MSE loss used instead of the exact weighted bound?",
+          "options": [
+            "It drops per-step weights and trains better in practice",
+            "The exact bound is always negative",
+            "MSE is faster to type",
+            "It needs no data"
+          ],
+          "answerIndex": 0,
+          "explanation": "The simplified loss gives better sample quality, even though it is not the exact bound."
+        }
+      ],
+      "video": {
+        "points": [
+          "Jensen gives a lower bound on log-likelihood",
+          "Each step is a KL between Gaussians",
+          "The simple loss is MSE on the noise"
+        ],
+        "formula": "log p(x₀) ≥ ELBO = −L_T − Σ L_{t−1}"
+      },
+      "hook": "Why the diffusion training loss is a bound on likelihood.",
+      "notes": [
+        "Jensen's inequality gives a lower bound on log-likelihood: the ELBO.",
+        "Each step of the ELBO is a KL divergence between two Gaussians.",
+        "The practical MSE loss drops the per-step weights and trains better."
+      ]
+    },
+    {
+      "id": "m11t4",
+      "title": "Convergence of SGD",
+      "summary": "Prove that SGD with a suitable step size converges for a convex, smooth loss, and see why the step size matters.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Assume the loss L is convex and L-smooth (its gradient is L-Lipschitz). Run SGD with step size η on an unbiased gradient g_t with bounded variance σ². The standard result bounds the average suboptimality after T steps."
+        },
+        {
+          "type": "math",
+          "formula": "E[L(x̄_T)] − L* ≤ ‖x₀ − x*‖² / (2ηT) + η σ² / 2\nWith η = ‖x₀ − x*‖ / (σ√T):  E[L(x̄_T)] − L* ≤ ‖x₀ − x*‖σ / √T",
+          "note": "The first term shrinks with a large step, the second grows with it. The best step size balances the two."
+        },
+        {
+          "type": "text",
+          "text": "Reading the bound: doubling the number of steps T cuts the gap by √2, not 2. This is why very long training runs show diminishing returns."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: choosing the step size"
+        },
+        {
+          "type": "text",
+          "text": "Set ‖x₀ − x*‖ = 2 and σ = 1, and compare the bound for two horizons."
+        },
+        {
+          "type": "math",
+          "formula": "T = 100:  η = ‖x₀−x*‖/(σ√T) = 2/10 = 0.2  → bound = 2·1/√100 = 0.2\nT = 400:  η = 2/20 = 0.1          → bound = 2·1/√400 = 0.1\nquadrupling T halves the bound: the 1/√T rate",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The best constant step depends on the horizon T and the noise σ, which you rarely know exactly. In practice schedules such as warm-up and decay approximate this trade-off."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "The bound assumes convexity and smoothness. Neural network losses are neither, so the 1/√T rate is a guide to behaviour, not a guarantee for training a deep network."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "In the bound, what does the term η σ² / 2 represent?",
+          "options": [
+            "The noise cost from stochastic gradients, which grows with step size",
+            "The distance to the optimum",
+            "The batch size",
+            "Time per step"
+          ],
+          "answerIndex": 0,
+          "explanation": "Larger steps amplify gradient noise, so this term increases with η."
+        },
+        {
+          "prompt": "With η = ‖x₀ − x*‖ / (σ√T), how does the gap scale with T?",
+          "options": [
+            "Like 1/√T",
+            "Like 1/T",
+            "Like T",
+            "It does not change"
+          ],
+          "answerIndex": 0,
+          "explanation": "Plugging in gives a bound proportional to 1/√T."
+        },
+        {
+          "prompt": "What happens to the gap if you double the number of steps T?",
+          "options": [
+            "It shrinks by about √2, not 2",
+            "It shrinks by exactly 2",
+            "It doubles",
+            "It stays the same"
+          ],
+          "answerIndex": 0,
+          "explanation": "Because the rate is 1/√T, doubling T cuts the bound by a factor of √2."
+        }
+      ],
+      "video": {
+        "points": [
+          "Assume convex, smooth loss and bounded variance",
+          "Large step: optimisation error falls; small step: noise falls",
+          "Best step balances the two, giving 1/√T"
+        ],
+        "formula": "gap ≤ ‖x₀−x*‖σ / √T"
+      },
+      "hook": "Prove that SGD converges, and why the step size matters.",
+      "notes": [
+        "For convex, smooth losses with bounded variance: the gap is ≤ ‖x₀−x*‖σ / √T.",
+        "Large steps cut optimisation error but amplify noise; the best step balances them.",
+        "Doubling the steps only cuts the gap by √2."
+      ]
+    }
+  ]
+}

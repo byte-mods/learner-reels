@@ -1,0 +1,308 @@
+{
+  "id": "m1",
+  "title": "Module 1: GPU Foundations",
+  "description": "What a GPU is, how it thinks, and the memory it is built around.",
+  "topics": [
+    {
+      "id": "m1t1",
+      "title": "Why GPUs? CPU vs GPU",
+      "summary": "A CPU has a few fast cores; a GPU has thousands of simpler ones.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A CPU is built to finish one complicated task quickly. It has a handful of powerful cores, large caches and sophisticated branch prediction.\n\nA GPU is built to run the same simple operation on huge amounts of data at once. It has thousands of smaller cores that work in lockstep groups. Deep learning is mostly matrix multiplication, which is exactly that workload, so GPUs power modern LLMs and diffusion models."
+        },
+        {
+          "type": "heading",
+          "text": "Throughput vs latency"
+        },
+        {
+          "type": "text",
+          "text": "CPUs optimise latency: how long one task takes. GPUs optimise throughput: how many results finish per second. Hiding memory latency by running many threads at once is the central idea of GPU programming."
+        },
+        {
+          "type": "math",
+          "formula": "Peak FLOP/s = cores × clock × FLOPs per cycle\nArithmetic intensity I = FLOPs / bytes moved",
+          "note": "The roofline model (Module 4) uses I to tell whether a kernel is limited by compute or by memory bandwidth."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: roofline numbers you can check"
+        },
+        {
+          "type": "text",
+          "text": "Take a GPU with 60 TFLOP/s of peak compute and 2 TB/s of memory bandwidth. Compare two kernels on the same GPU."
+        },
+        {
+          "type": "math",
+          "formula": "Kernel A (elementwise add): 1 FLOP per element, reads 2 floats and writes 1 = 12 bytes per element\nI_A = 1 / 12 ≈ 0.083 FLOP/byte\nattainable_A = min(60 TFLOP/s, 2 TB/s × 0.083) ≈ 0.17 TFLOP/s\n\nKernel B (matmul, large N, tiled): intensity ≈ N/6 FLOP/byte for FP32 when tiles are reused\nFor N = 4096: I_B ≈ 683 FLOP/byte, well above the ridge (30), so compute-bound",
+          "note": "Worked numbers"
+        },
+        {
+          "type": "text",
+          "text": "Kernel A is limited to about 0.17 TFLOP/s, under 0.3% of the peak. No amount of extra cores helps it; only moving fewer bytes does. Kernel B can approach the peak if the tiling is good."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Peak FLOP/s is for one precision (often FP16 tensor-core math). Check which peak applies before computing a ridge point. Counting bytes once per read instead of once per unique element also makes intensity look better than it really is."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is the main design goal of a GPU compared with a CPU?",
+          "options": [
+            "Low latency for one complex task",
+            "High throughput: many simple operations in parallel",
+            "Large caches for branchy code",
+            "Running the operating system"
+          ],
+          "answerIndex": 1,
+          "explanation": "GPUs trade per-thread speed for massive parallelism, so they maximise results per second."
+        },
+        {
+          "prompt": "Why are GPUs so well suited to deep learning?",
+          "options": [
+            "Neural networks are mostly sequential branching code",
+            "Matrix multiplication is highly data-parallel",
+            "GPUs have more disk space than CPUs",
+            "GPUs do not need memory"
+          ],
+          "answerIndex": 1,
+          "explanation": "Matrix multiplies apply the same multiply-add to many independent elements, which maps onto thousands of GPU cores."
+        },
+        {
+          "prompt": "A kernel does 2 GFLOP and moves 4 GB of data. What is its arithmetic intensity?",
+          "options": [
+            "0.5 FLOP per byte",
+            "2 FLOP per byte",
+            "0.002 FLOP per byte",
+            "4 FLOP per byte"
+          ],
+          "answerIndex": 0,
+          "explanation": "I = 2×10⁹ / 4×10⁹ = 0.5 FLOP/byte. A low value usually means the kernel is memory-bound."
+        }
+      ],
+      "video": {
+        "points": [
+          "CPUs optimise latency: one task fast",
+          "GPUs optimise throughput: many results per second",
+          "Matrix multiply is data-parallel, so GPUs excel"
+        ],
+        "formula": "I = FLOPs / bytes"
+      },
+      "hook": "Why does a GPU crunch thousands of numbers at once?",
+      "notes": [
+        "CPUs minimise latency: finish one task fast.",
+        "GPUs maximise throughput: thousands of simple cores do the same operation on different data.",
+        "Matrix multiplication is data-parallel, which is why GPUs run deep learning."
+      ]
+    },
+    {
+      "id": "m1t2",
+      "title": "SIMT and the thread hierarchy",
+      "summary": "Threads, warps, blocks and grids: how work is organised on a GPU.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "NVIDIA GPUs use SIMT: Single Instruction, Multiple Threads. One instruction is issued for a group of threads that run it together.\n\nThreads are grouped into a hierarchy:\n• Thread: one lane of execution with its own registers\n• Warp: 32 threads that execute together\n• Block: up to 1024 threads that share fast shared memory\n• Grid: all the blocks launched by one kernel call"
+        },
+        {
+          "type": "heading",
+          "text": "Global index"
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "// 1D launch: each thread gets a unique global index\nint i = blockIdx.x * blockDim.x + threadIdx.x;"
+        },
+        {
+          "type": "math",
+          "formula": "global_id = blockIdx · blockDim + threadIdx\nblocks needed = ⌈N / blockDim⌉",
+          "note": "The ceiling division makes sure all N elements get a thread."
+        },
+        {
+          "type": "text",
+          "text": "Threads in one warp that take different branches run one after the other. This is warp divergence and it wastes cycles."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: indexing a 2D grid"
+        },
+        {
+          "type": "text",
+          "text": "For a 2D image of width W and height H, give each thread a column and row so it handles one pixel."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "int col = blockIdx.x * blockDim.x + threadIdx.x;\nint row = blockIdx.y * blockDim.y + threadIdx.y;\nif (col < W && row < H) {\n    out[row * W + col] = f(in[row * W + col]);   // row-major: row*W + col\n}\n\n// Launch: dim3 block(16, 16); dim3 grid((W+15)/16, (H+15)/16);"
+        },
+        {
+          "type": "math",
+          "formula": "linear index = row × W + col   (row-major)\nthreads per block = 16 × 16 = 256 ≤ 1024",
+          "note": "Keeping threads per block a multiple of 32 matches the warp size."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Forgetting the bounds check on both row and col is the usual bug: the last block row and column overhang the image. Mixing up x and y (threadIdx.x is the fastest-changing index in a warp) changes memory access patterns and can slow a kernel badly, as Module 3 shows."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "How many threads are in one warp on NVIDIA GPUs?",
+          "options": [
+            "16",
+            "32",
+            "64",
+            "1024"
+          ],
+          "answerIndex": 1,
+          "explanation": "A warp is 32 threads executing the same instruction together. 1024 is the maximum per block."
+        },
+        {
+          "prompt": "With blockDim.x = 256, what is the global index of thread 10 in block 3?",
+          "options": [
+            "13",
+            "778",
+            "266",
+            "2570"
+          ],
+          "answerIndex": 1,
+          "explanation": "global = blockIdx × blockDim + threadIdx = 3 × 256 + 10 = 778."
+        },
+        {
+          "prompt": "Why is warp divergence a performance problem?",
+          "options": [
+            "It doubles the memory used by the block",
+            "Threads on different branches run serially, wasting cycles",
+            "It stops the kernel from launching",
+            "It slows the GPU clock permanently"
+          ],
+          "answerIndex": 1,
+          "explanation": "In SIMT, a warp runs each branch path in turn while the other lanes sit idle."
+        }
+      ],
+      "video": {
+        "points": [
+          "Warp = 32 threads running in lockstep",
+          "Block = up to 1024 threads sharing memory",
+          "Grid = all blocks of one kernel launch"
+        ],
+        "code": "i = blockIdx.x * blockDim.x + threadIdx.x;"
+      },
+      "hook": "What is a warp, and why do 32 threads move as one?",
+      "notes": [
+        "SIMT: one instruction is issued to a warp of 32 threads.",
+        "Thread → warp (32) → block (up to 1024) → grid.",
+        "Global index = blockIdx × blockDim + threadIdx.",
+        "Branches that split a warp run serially: that is warp divergence."
+      ]
+    },
+    {
+      "id": "m1t3",
+      "title": "The GPU memory hierarchy",
+      "summary": "Registers, shared memory, L2 cache and HBM: where data lives and how fast it moves.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Fast memory is small and close to the cores. Big memory is slow and far away. Good GPU code keeps reused data as close to the cores as it can.\n\nTypical order, fastest to slowest:\n• Registers: private to a thread, fastest\n• Shared memory / L1: shared within a block, on chip\n• L2 cache: shared by the whole GPU\n• Global memory (HBM / GDDR): large, off chip, slowest\n• Host (CPU) memory across PCIe or NVLink: slowest of all"
+        },
+        {
+          "type": "heading",
+          "text": "Bandwidth budget"
+        },
+        {
+          "type": "math",
+          "formula": "Time for a memory-bound kernel ≈ bytes moved / bandwidth\nExample: 1 GB at 1 TB/s ≈ 1 ms",
+          "note": "Halving the bytes you move usually halves the time of a memory-bound kernel."
+        },
+        {
+          "type": "text",
+          "text": "Most LLM inference is memory-bound: each generated token reads the full weights, so bandwidth matters more than FLOPs."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: how many bytes does a layer really move?"
+        },
+        {
+          "type": "text",
+          "text": "Consider a linear layer y = Wx for one token, with W of shape 4096 × 4096 in FP16 (2 bytes per value)."
+        },
+        {
+          "type": "math",
+          "formula": "bytes read for W = 4096 × 4096 × 2 = 33.5 MB\nFLOPs = 2 × 4096 × 4096 ≈ 33.5 MFLOP\nintensity = 33.5 MFLOP / 33.5 MB = 1 FLOP/byte\n\nOn a 2 TB/s GPU: time ≈ 33.5 MB / 2 TB/s ≈ 17 µs, even though the maths would take far less",
+          "note": "Single-token decode"
+        },
+        {
+          "type": "text",
+          "text": "Batching fixes this: with batch B the weight bytes are read once but used for B tokens, so intensity rises to about B FLOP/byte. This is why serving systems batch requests."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Activations and the KV cache also move bytes. For long contexts the KV cache can dominate, so the simple \"weights only\" estimate is optimistic."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which memory is private to a single thread?",
+          "options": [
+            "Global memory",
+            "Shared memory",
+            "Registers",
+            "L2 cache"
+          ],
+          "answerIndex": 2,
+          "explanation": "Registers belong to one thread. Shared memory is shared per block, and L2 and global memory are shared across the GPU."
+        },
+        {
+          "prompt": "A kernel moves 3 GB and the GPU has 1.5 TB/s bandwidth. About how long is the memory time?",
+          "options": [
+            "0.5 ms",
+            "2 ms",
+            "2 s",
+            "4.5 ms"
+          ],
+          "answerIndex": 1,
+          "explanation": "Time ≈ 3 GB / 1500 GB/s = 0.002 s = 2 ms."
+        },
+        {
+          "prompt": "Why is LLM token generation usually memory-bound?",
+          "options": [
+            "Each token reads almost all the weights while doing little maths",
+            "The GPU cannot multiply numbers",
+            "The tokenizer runs on the GPU",
+            "It uses only registers"
+          ],
+          "answerIndex": 0,
+          "explanation": "For a single token, the model reads all its weights but does few FLOPs per byte, so bandwidth is the limit."
+        }
+      ],
+      "video": {
+        "points": [
+          "Registers are fastest and private to a thread",
+          "Shared memory is on chip and shared in a block",
+          "Global HBM is large but slow: keep data close"
+        ],
+        "formula": "time ≈ bytes / bandwidth"
+      },
+      "hook": "Why is most LLM generation slow even on a fast GPU?",
+      "notes": [
+        "Memory hierarchy, fastest to slowest: registers, shared memory, L2, HBM (global), then host memory.",
+        "A memory-bound kernel takes time ≈ bytes moved / bandwidth.",
+        "Token generation reads almost all weights for very few FLOPs, so bandwidth is the limit."
+      ]
+    }
+  ]
+}

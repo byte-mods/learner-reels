@@ -1,0 +1,391 @@
+{
+  "id": "m6",
+  "title": "Module 6: Quantization and LLM Inference",
+  "description": "Number formats, quantization maths, KV cache sizing and efficient attention.",
+  "topics": [
+    {
+      "id": "m6t1",
+      "title": "Number formats: FP32, FP16, BF16, INT8, FP8",
+      "summary": "Fewer bits means less memory and more speed, at the cost of precision.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A floating-point number has a sign, an exponent (range) and a mantissa (precision). FP32 uses 8 exponent bits and 23 mantissa bits. BF16 keeps FP32's exponent range with only 7 mantissa bits, which is why it is popular for training. FP16 has more precision but a smaller range. INT8 and FP8 are used heavily for inference."
+        },
+        {
+          "type": "math",
+          "formula": "bytes of weights = parameters × bits / 8\nExample: 7B parameters at FP16 = 14 GB; at INT4 = 3.5 GB",
+          "note": "Smaller weights mean fewer bytes read per token, which speeds up memory-bound inference."
+        },
+        {
+          "type": "text",
+          "text": "Lower precision also gives higher peak throughput on tensor cores, so quantization speeds up compute too."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: why BF16 and FP16 behave differently"
+        },
+        {
+          "type": "text",
+          "text": "Represent 1000.5 and 1e-6 in three formats. The rounding and range show the trade-off."
+        },
+        {
+          "type": "math",
+          "formula": "FP16: range up to 65504, smallest normal ≈ 6.1e-5; 1e-6 underflows toward subnormals and loses precision\nBF16: range about 3.4e38 (like FP32), 7 mantissa bits; 1e-6 is representable but 1000.5 rounds to 1000 or 1004\nFP32: 23 mantissa bits; 1000.5 is exact",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "FP16 has more precision but a small range, so gradients underflow. BF16 has less precision but FP32's range. Training often prefers BF16 for range, while inference formats such as INT8 and FP8 trade precision for speed and memory."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Halving the bytes does not halve the time automatically: the kernel must also be memory-bound, and the hardware must support the format. Check the vendor's peak table for each format."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which format keeps the same exponent range as FP32?",
+          "options": [
+            "FP16",
+            "BF16",
+            "INT8",
+            "INT4"
+          ],
+          "answerIndex": 1,
+          "explanation": "BF16 has the same 8-bit exponent as FP32 but fewer mantissa bits."
+        },
+        {
+          "prompt": "How many GB do 7 billion parameters take at FP16 (2 bytes each)?",
+          "options": [
+            "3.5 GB",
+            "7 GB",
+            "14 GB",
+            "28 GB"
+          ],
+          "answerIndex": 2,
+          "explanation": "7×10⁹ × 2 bytes = 14×10⁹ bytes = 14 GB."
+        },
+        {
+          "prompt": "What is the trade-off of lower precision?",
+          "options": [
+            "Less memory but less precision",
+            "More precision but more memory",
+            "No trade-off at all",
+            "Slower tensor cores"
+          ],
+          "answerIndex": 0,
+          "explanation": "Fewer bits store less information per value, so accuracy can drop."
+        }
+      ],
+      "video": {
+        "points": [
+          "FP32 and BF16 share the same exponent range",
+          "Bytes = parameters × bits / 8",
+          "Lower precision: less memory and more throughput"
+        ],
+        "formula": "bytes = params × bits / 8"
+      },
+      "hook": "A 7B model: 14 GB or 3.5 GB? It depends on one number.",
+      "notes": [
+        "bytes = parameters × bits / 8.",
+        "FP32 and BF16 share the exponent range; BF16 has fewer mantissa bits.",
+        "INT8 and FP8 are the usual inference formats."
+      ]
+    },
+    {
+      "id": "m6t2",
+      "title": "The maths of quantization",
+      "summary": "Map real values to integers with a scale and zero point, and measure the error.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Affine quantization maps a real value x to an integer q using a scale s and zero point z. Dequantization maps back. The rounding error is the difference between x and the reconstructed value."
+        },
+        {
+          "type": "math",
+          "formula": "s = (x_max − x_min) / (2^b − 1)\nz = round(−x_min / s)\nq = clamp(round(x / s) + z, 0, 2^b − 1)\nx̂ = s · (q − z)",
+          "note": "b is the number of bits. The error per element is at most s/2 when no clipping happens."
+        },
+        {
+          "type": "heading",
+          "text": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Values in [−1, 3] at 8 bits (2^8 − 1 = 255): s = 4/255 ≈ 0.0157. The maximum rounding error is s/2 ≈ 0.008. Lower bits give a bigger step and more error."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: quantizing a tiny vector"
+        },
+        {
+          "type": "text",
+          "text": "Quantize x = [−1.0, 0.0, 0.5, 3.0] to 8-bit unsigned (levels 0 to 255)."
+        },
+        {
+          "type": "math",
+          "formula": "x_min = −1, x_max = 3\ns = (3 − (−1)) / 255 = 0.01569\nz = round(−x_min / s) = round(63.75) = 64\nq = round(x / s) + z:\n  −1.0 → round(−63.75) + 64 = 0\n   0.0 → 0 + 64 = 64\n   0.5 → round(31.9) + 64 = 96\n   3.0 → round(191.25) + 64 = 255\nreconstruct x̂ = s(q − z): −1.0039, 0.0, 0.5020, 2.9961\nmax error = 0.0039 ≈ s/4 (within the s/2 bound)",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Every value is recovered to within half a step. Notice that the zero point makes exactly 0.0 map back to 0.0, which matters because padding and ReLU outputs are full of zeros."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Per-tensor scales are fragile when a single outlier stretches the range. Per-channel or per-group scales fix much of that. Also clamp q to the valid range before storing, or values beyond the range wrap around."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does the scale s control in affine quantization?",
+          "options": [
+            "The step size between representable values",
+            "The number of layers",
+            "The sign of the value",
+            "The learning rate"
+          ],
+          "answerIndex": 0,
+          "explanation": "s is the width of each integer step in real-value units."
+        },
+        {
+          "prompt": "Values range from −1 to 3 with 8 bits. What is the scale?",
+          "options": [
+            "4/255",
+            "255/4",
+            "1/8",
+            "3/8"
+          ],
+          "answerIndex": 0,
+          "explanation": "s = (3 − (−1)) / (2⁸ − 1) = 4/255."
+        },
+        {
+          "prompt": "Why does using fewer bits increase quantization error?",
+          "options": [
+            "The step size s gets larger, so rounding error grows",
+            "It removes the zero point",
+            "It changes the sign",
+            "It makes the range bigger"
+          ],
+          "answerIndex": 0,
+          "explanation": "Fewer levels means a coarser grid, so each value is rounded more."
+        }
+      ],
+      "video": {
+        "points": [
+          "Scale s sets the step size",
+          "Quantize: q = round(x/s) + z",
+          "Fewer bits means bigger steps and more error"
+        ],
+        "formula": "q = round(x/s) + z;  x̂ = s(q − z)"
+      },
+      "hook": "How to squeeze a float into 8 bits, and what it costs.",
+      "notes": [
+        "Scale s = (max − min) / (2ᵇ − 1).",
+        "q = round(x / s) + z; x̂ = s(q − z).",
+        "Max rounding error ≈ s / 2. Fewer bits means a bigger step and more error."
+      ]
+    },
+    {
+      "id": "m6t3",
+      "title": "KV cache and memory budgets",
+      "summary": "Work out how much memory the attention cache needs for long contexts.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "During generation, each layer stores the keys and values for every past token so they are not recomputed. This KV cache grows with the sequence length and often limits how many requests you can serve at once."
+        },
+        {
+          "type": "math",
+          "formula": "KV bytes = 2 × layers × kv_heads × head_dim × seq_len × batch × bytes_per_value",
+          "note": "The factor 2 is for keys and values. Grouped-query attention reduces kv_heads and so shrinks the cache."
+        },
+        {
+          "type": "heading",
+          "text": "Example"
+        },
+        {
+          "type": "text",
+          "text": "32 layers, 8 KV heads, head_dim 128, sequence 4096, batch 1, FP16 (2 bytes): 2 × 32 × 8 × 128 × 4096 × 2 ≈ 0.54 GB."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: sizing a real serving setup"
+        },
+        {
+          "type": "text",
+          "text": "Estimate the KV cache for a 70-layer model with 8 KV heads, head dimension 128, FP16, serving 16 concurrent users with 8192 tokens each."
+        },
+        {
+          "type": "math",
+          "formula": "per token = 2 × 70 × 8 × 128 × 2 bytes = 286 KB\nper sequence = 286 KB × 8192 ≈ 2.34 GB\n16 sequences ≈ 37.5 GB  (before weights and activations)",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The cache alone can exceed the memory left after loading weights. This is why KV cache quantization, paged allocation and grouped-query attention are central to serving."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Forgetting the factor of 2 for keys and values, or using query heads instead of KV heads, can change the estimate several-fold for grouped-query models. Always take kv_heads from the model config."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Why does the KV cache exist?",
+          "options": [
+            "To store the model weights",
+            "To avoid recomputing keys and values for past tokens",
+            "To store the training data",
+            "To run the tokenizer"
+          ],
+          "answerIndex": 1,
+          "explanation": "Caching past keys and values lets each new token attend without recomputing the whole sequence."
+        },
+        {
+          "prompt": "Which change shrinks the KV cache the most?",
+          "options": [
+            "Fewer KV heads (grouped-query attention)",
+            "A larger batch",
+            "A longer sequence",
+            "More layers"
+          ],
+          "answerIndex": 0,
+          "explanation": "Fewer KV heads means fewer stored keys and values per token."
+        },
+        {
+          "prompt": "Using the formula, what is 2 × 1 layer × 1 head × 64 dim × 10 tokens × 1 batch × 2 bytes?",
+          "options": [
+            "2,560 bytes",
+            "1,280 bytes",
+            "640 bytes",
+            "128 bytes"
+          ],
+          "answerIndex": 0,
+          "explanation": "2×1×1×64×10×1×2 = 2560 bytes."
+        }
+      ],
+      "video": {
+        "points": [
+          "The KV cache stores keys and values for past tokens",
+          "It grows with sequence length and batch size",
+          "Grouped-query attention shrinks it"
+        ],
+        "formula": "2 × L × H_kv × d × T × B × bytes"
+      },
+      "hook": "Why long chats can run out of GPU memory before the model does.",
+      "notes": [
+        "The KV cache stores keys and values for every past token.",
+        "Size = 2 × layers × kv_heads × head_dim × tokens × batch × bytes.",
+        "Grouped-query attention shrinks kv_heads, and the cache with it."
+      ]
+    },
+    {
+      "id": "m6t4",
+      "title": "FlashAttention and IO-aware kernels",
+      "summary": "Attention is limited by memory traffic, so tile it and never write the full matrix.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Standard attention builds the full N×N score matrix in global memory, which costs quadratic memory and many reads and writes. FlashAttention computes attention in tiles that fit in shared memory and uses an online softmax, so the full matrix never goes to global memory."
+        },
+        {
+          "type": "math",
+          "formula": "Standard attention: O(N²) memory for scores\nFlashAttention: O(N) extra memory, same result",
+          "note": "The output is exact, not an approximation. The speedup comes from fewer memory transfers."
+        },
+        {
+          "type": "text",
+          "text": "The online softmax keeps a running maximum and sum, updating them as each new tile arrives, so it can produce the exact softmax without seeing the whole row first."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: the online softmax, step by step"
+        },
+        {
+          "type": "text",
+          "text": "Compute softmax of [1, 5, 2, 4] in two tiles: [1, 5] then [2, 4]. Keep a running max m and running sum l."
+        },
+        {
+          "type": "math",
+          "formula": "tile 1: m = 5, l = e^(1−5) + e^(5−5) = 0.0183 + 1 = 1.0183\ntile 2 (values 2, 4): new max m′ = max(5, 4) = 5 → no change\n  l = l × e^(m−m′) + Σ e^(x−m′) = 1.0183 + e^(2−5) + e^(4−5) = 1.0183 + 0.0498 + 0.3679 = 1.436\nfinal softmax = e^(x − 5) / 1.436, identical to the full computation",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "When a later tile raises the max, the running sum is rescaled by e^(old max − new max), so earlier contributions stay correct. The attention output is rescaled the same way, which is what lets FlashAttention stream over tiles."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "The rescaling must be applied to the output accumulator as well as the sum. Forgetting it gives plausible but wrong results, which is why FlashAttention implementations are checked against a reference on random inputs."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is the main cost problem in standard attention?",
+          "options": [
+            "The N×N score matrix in global memory",
+            "The bias term",
+            "The LayerNorm",
+            "The tokenizer"
+          ],
+          "answerIndex": 0,
+          "explanation": "Writing and reading the full N×N score matrix dominates memory traffic for long sequences."
+        },
+        {
+          "prompt": "Does FlashAttention approximate the attention result?",
+          "options": [
+            "Yes, heavily",
+            "No, it is exact but reorganised to use less memory traffic",
+            "Only for images",
+            "Only in FP8"
+          ],
+          "answerIndex": 1,
+          "explanation": "The result is exact; the gain comes from IO-aware tiling."
+        },
+        {
+          "prompt": "What does the online softmax track as tiles arrive?",
+          "options": [
+            "Only the input length",
+            "A running maximum and running sum",
+            "The learning rate",
+            "The number of heads"
+          ],
+          "answerIndex": 1,
+          "explanation": "Updating a running max and sum lets the exact softmax be built one tile at a time."
+        }
+      ],
+      "video": {
+        "points": [
+          "Standard attention writes an N×N matrix to memory",
+          "FlashAttention tiles in shared memory",
+          "Online softmax keeps a running max and sum"
+        ],
+        "formula": "exact attention, O(N) extra memory"
+      },
+      "hook": "Exact attention that uses far less memory. How?",
+      "notes": [
+        "Standard attention stores an N×N score matrix in global memory.",
+        "FlashAttention tiles in shared memory and never stores the full matrix.",
+        "The online softmax keeps a running max and sum, so the result is exact."
+      ]
+    }
+  ]
+}

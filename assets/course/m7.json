@@ -1,0 +1,291 @@
+{
+  "id": "m7",
+  "title": "Module 7: Hand-Written Kernels",
+  "description": "Reductions, tensor cores and fused kernels written by hand in CUDA.",
+  "topics": [
+    {
+      "id": "m7t1",
+      "title": "Parallel reduction",
+      "summary": "Sum a million numbers in log₂(N) steps using shared memory.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A reduction combines many values into one, for example a sum. Doing it in parallel halves the number of active values each step, so N values take about log₂(N) steps."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "__global__ void blockSum(const float* in, float* out, int n) {\n    __shared__ float s[256];\n    int tid = threadIdx.x;\n    int i = blockIdx.x * blockDim.x * 2 + tid;\n    float v = 0.0f;\n    if (i < n) v += in[i];\n    if (i + blockDim.x < n) v += in[i + blockDim.x];\n    s[tid] = v;\n    __syncthreads();\n    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {\n        if (tid < stride) s[tid] += s[tid + stride];\n        __syncthreads();\n    }\n    if (tid == 0) out[blockIdx.x] = s[0];   // one partial sum per block\n}"
+        },
+        {
+          "type": "math",
+          "formula": "steps = ⌈log₂ N⌉ inside a block",
+          "note": "Each block writes one partial sum; a second launch (or atomics) combines the partials."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a reduction with 8 values"
+        },
+        {
+          "type": "text",
+          "text": "Sum [3, 1, 4, 1, 5, 9, 2, 6] with stride halving, as in the kernel."
+        },
+        {
+          "type": "math",
+          "formula": "step 1 (stride 4): [3+5, 1+9, 4+2, 1+6] = [8, 10, 6, 7]\nstep 2 (stride 2): [8+6, 10+7] = [14, 17]\nstep 3 (stride 1): [14+17] = [31]\n3 steps = log₂ 8, and the sum is 31 ✓",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Each step touches half the remaining values, so the total work is still N − 1 additions, but the depth is only log₂ N. Parallel depth is what determines latency on the GPU."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Floating-point sums depend on the order of additions, so the GPU result will not match a sequential CPU sum bit for bit. Compare with a tolerance, and do not expect exact equality."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "How many halving steps does a 256-thread block need to reduce 256 values?",
+          "options": [
+            "8",
+            "256",
+            "2",
+            "128"
+          ],
+          "answerIndex": 0,
+          "explanation": "log₂(256) = 8 steps."
+        },
+        {
+          "prompt": "Why is __syncthreads() inside the loop?",
+          "options": [
+            "To make sure every thread has written its partial result before the next step reads it",
+            "To free shared memory",
+            "To print the result",
+            "It is not needed"
+          ],
+          "answerIndex": 0,
+          "explanation": "Each step reads values another thread wrote in the previous step, so a barrier is required."
+        },
+        {
+          "prompt": "Why does each block write only one value to out?",
+          "options": [
+            "Global memory has no space",
+            "Each block computes one partial sum; combining partials is a second step",
+            "The GPU stores only one number",
+            "It is a bug"
+          ],
+          "answerIndex": 1,
+          "explanation": "Blocks cannot sync with each other, so the partials are combined in a later launch or with atomics."
+        }
+      ],
+      "video": {
+        "points": [
+          "Halve the active values each step",
+          "Takes log₂(N) steps",
+          "Barriers make the shared-memory reads safe"
+        ],
+        "formula": "steps = log₂ N"
+      },
+      "hook": "Sum a million numbers in 20 steps, not a million.",
+      "notes": [
+        "Each step halves the active values: log₂(N) steps.",
+        "Barriers keep shared-memory reads safe.",
+        "Each block writes one partial sum; combine the partials in a second step."
+      ]
+    },
+    {
+      "id": "m7t2",
+      "title": "Tensor cores and mixed precision",
+      "summary": "Matrix units multiply small tiles in one instruction, with FP16 inputs and FP32 accumulation.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Tensor cores compute a small matrix multiply-accumulate in one instruction, for example D = A×B + C on a 16×16×16 tile. Inputs are FP16, BF16, FP8 or INT8. Accumulation is usually FP32 to keep the sum accurate."
+        },
+        {
+          "type": "math",
+          "formula": "D = A × B + C\nA: M×K, B: K×N, C and D: M×N (tile sizes depend on the instruction)",
+          "note": "Tensor cores need data laid out and aligned correctly. Mismatched layouts fall back to slow paths."
+        },
+        {
+          "type": "text",
+          "text": "In CUDA, the WMMA API or the mma PTX instructions expose these units. Libraries such as cuBLAS and CUTLASS use them for almost all large matmuls."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: what one tensor-core tile computes"
+        },
+        {
+          "type": "text",
+          "text": "A warp-level matrix multiply-accumulate computes D = A × B + C on small tiles. For a 16 × 16 × 16 FP16 tile, count the work and the data."
+        },
+        {
+          "type": "math",
+          "formula": "FLOPs per tile = 2 × 16 × 16 × 16 = 8192\nA: 16×16 FP16 = 512 bytes; B: 512 bytes; C/D: 16×16 FP32 = 1024 bytes each\nthe whole tile is produced by one instruction issued by a warp",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The win comes from doing 8192 FLOPs per instruction on operands already in registers. A kernel still needs enough data reuse to keep the units fed, which is why tiling and tensor cores go together."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Tensor-core paths need aligned, correctly laid-out data. Odd dimensions or transposed layouts can force a slower fallback without any error, so check the kernel's profile, not just whether it runs."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What do tensor cores do?",
+          "options": [
+            "Run the operating system",
+            "Multiply and accumulate small matrix tiles in one instruction",
+            "Store data on disk",
+            "Render graphics only"
+          ],
+          "answerIndex": 1,
+          "explanation": "They accelerate matrix multiply-accumulate on small tiles."
+        },
+        {
+          "prompt": "Why is FP32 accumulation often used with FP16 inputs?",
+          "options": [
+            "FP16 cannot be multiplied",
+            "Summing many FP16 products loses accuracy, so the accumulator stays wider",
+            "FP32 is faster",
+            "It saves memory"
+          ],
+          "answerIndex": 1,
+          "explanation": "A wider accumulator keeps rounding errors from building up across a long sum."
+        },
+        {
+          "prompt": "What happens if matrix data is not laid out or aligned for tensor cores?",
+          "options": [
+            "The result is always wrong",
+            "The code can fall back to a slower path",
+            "The GPU restarts",
+            "Nothing changes"
+          ],
+          "answerIndex": 1,
+          "explanation": "Misaligned or unsupported layouts lose the fast path."
+        }
+      ],
+      "video": {
+        "points": [
+          "Tensor cores do small matrix multiply-accumulate",
+          "Inputs are low precision, accumulation is FP32",
+          "Use cuBLAS or CUTLASS for most large matmuls"
+        ],
+        "formula": "D = A×B + C"
+      },
+      "hook": "The hardware that makes modern AI matmuls fast.",
+      "notes": [
+        "Tensor cores do small matrix multiply-accumulates in one instruction.",
+        "Inputs are low precision (FP16, BF16, FP8, INT8); accumulation is usually FP32.",
+        "Use cuBLAS or CUTLASS for most large matmuls."
+      ]
+    },
+    {
+      "id": "m7t3",
+      "title": "Writing a fused kernel by hand",
+      "summary": "Fuse bias and GELU into one kernel and count the memory you save.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A fused kernel does several elementwise steps in one pass. Here, bias add and GELU happen together, so the data is read once and written once instead of three times."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "__device__ float gelu(float x) {\n    // tanh approximation of GELU\n    const float k = 0.7978845608f;  // sqrt(2/pi)\n    return 0.5f * x * (1.0f + tanhf(k * (x + 0.044715f * x * x * x)));\n}\n\n__global__ void biasGelu(const float* x, const float* bias, float* y, int n, int cols) {\n    int i = blockIdx.x * blockDim.x + threadIdx.x;\n    if (i < n) y[i] = gelu(x[i] + bias[i % cols]);\n}"
+        },
+        {
+          "type": "math",
+          "formula": "GELU(x) ≈ 0.5·x·(1 + tanh(√(2/π)·(x + 0.044715·x³)))",
+          "note": "Unfused: 3 passes of memory traffic. Fused: 1 read and 1 write per element."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: why fusion saves exactly two passes"
+        },
+        {
+          "type": "text",
+          "text": "Compute y = GELU(x + bias) over N elements in FP32, unfused versus fused."
+        },
+        {
+          "type": "math",
+          "formula": "unfused: add (read x, write t) then GELU (read t, write y)\n  traffic = 4 passes × N × 4 bytes = 16N bytes\nfused: read x, write y\n  traffic = 2 passes × N × 4 bytes = 8N bytes  → half the traffic\nbias is small (cols values) and cached, so it adds little traffic",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Because the kernel is memory-bound, halving the traffic roughly halves the time. The arithmetic is unchanged; the saving is entirely in memory passes."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "tanh and exp are not free: they go through special-function units. If the kernel is compute-bound instead (rare for elementwise ops), fusion helps less. Always check the roofline position first."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does fusion save in this bias + GELU example?",
+          "options": [
+            "Compute FLOPs",
+            "Global memory reads and writes between separate kernels",
+            "The bias values",
+            "The tokenizer time"
+          ],
+          "answerIndex": 1,
+          "explanation": "The intermediate results never go back to global memory."
+        },
+        {
+          "prompt": "Why is bias[i % cols] used?",
+          "options": [
+            "It broadcasts the bias across each row of length cols",
+            "It sorts the bias",
+            "It makes the kernel faster",
+            "It removes the bias"
+          ],
+          "answerIndex": 0,
+          "explanation": "The bias has one value per column, so the column index selects it for each element of the row."
+        },
+        {
+          "prompt": "Which GPU pattern describes this kernel?",
+          "options": [
+            "Compute-bound matmul",
+            "Memory-bound elementwise op",
+            "Reduction over all rows",
+            "Pure CPU code"
+          ],
+          "answerIndex": 1,
+          "explanation": "Elementwise ops with little arithmetic per byte are memory-bound, so fusion is the main win."
+        }
+      ],
+      "video": {
+        "points": [
+          "Fuse bias add and GELU into one kernel",
+          "One read and one write per element",
+          "Elementwise ops are memory-bound, so fusion helps"
+        ],
+        "formula": "GELU(x) ≈ 0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))"
+      },
+      "hook": "Fuse two operations and save a whole memory pass.",
+      "notes": [
+        "Elementwise ops are memory-bound: fusing them saves reads and writes.",
+        "bias[i % cols] broadcasts a per-column bias across each row.",
+        "GELU ≈ 0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))."
+      ]
+    }
+  ]
+}

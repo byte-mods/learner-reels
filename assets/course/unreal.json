@@ -1,0 +1,296 @@
+{
+  "id": "unreal",
+  "title": "Unreal Pro Track",
+  "description": "Learn the Unreal Engine framework, C++ gameplay classes, and GPU particles and materials.",
+  "topics": [
+    {
+      "id": "unreal1",
+      "title": "Blueprints, C++ and the Actor model",
+      "summary": "Everything in an Unreal level is an Actor. Choose Blueprints for speed and C++ for performance.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Unreal levels are made of Actors. Blueprints are visual scripts that are quick to build and easy to change. C++ is faster and gives you full control. Most teams prototype in Blueprints and move hot code into C++."
+        },
+        {
+          "type": "code",
+          "language": "cpp",
+          "code": "// MyActor.h\n#pragma once\n#include \"GameFramework/Actor.h\"\n#include \"MyActor.generated.h\"\n\nUCLASS()\nclass AMyActor : public AActor {\n    GENERATED_BODY()\npublic:\n    UPROPERTY(EditAnywhere, BlueprintReadWrite)\n    float Speed = 100.f;\n\n    virtual void Tick(float DeltaTime) override;\n};"
+        },
+        {
+          "type": "math",
+          "formula": "movement per frame = Speed × DeltaTime",
+          "note": "DeltaTime keeps movement frame-rate independent, as in Unity."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a tiny Actor that does something"
+        },
+        {
+          "type": "text",
+          "text": "Turn the header from the lesson into a working Actor, and see what each macro is for."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "// MyActor.cpp\n#include \"MyActor.h\"\n\nvoid AMyActor::Tick(float DeltaTime) {\n    Super::Tick(DeltaTime);\n    AddActorWorldOffset(FVector(Speed * DeltaTime, 0.f, 0.f));\n}"
+        },
+        {
+          "type": "math",
+          "formula": "distance per second = Speed (in Unreal units, where 100 units = 1 metre)",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "UCLASS makes the class visible to the reflection system. UPROPERTY makes Speed editable in the editor. Tick is called every frame with DeltaTime, so multiplying by it keeps the speed frame-rate independent."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Forgetting GENERATED_BODY(), or the .generated.h include, causes confusing compile errors. Also remember that Unreal uses centimetres, so a speed of 100 is one metre per second."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is the base class of almost every object placed in an Unreal level?",
+          "options": [
+            "AActor",
+            "UObject only",
+            "UGameInstance",
+            "FString"
+          ],
+          "answerIndex": 0,
+          "explanation": "AActor is the base class for objects that can be placed in a level."
+        },
+        {
+          "prompt": "What do UPROPERTY and UCLASS macros do?",
+          "options": [
+            "Expose types and variables to the reflection system and editor",
+            "Compile the shader",
+            "Start the engine",
+            "Set the window size"
+          ],
+          "answerIndex": 0,
+          "explanation": "Macros register classes and properties so the editor and Blueprints can see them."
+        },
+        {
+          "prompt": "When is C++ usually preferred over Blueprints?",
+          "options": [
+            "For fast, performance-critical code",
+            "For drawing the UI only",
+            "Never",
+            "For setting the level name"
+          ],
+          "answerIndex": 0,
+          "explanation": "C++ runs faster, so hot code is usually moved there."
+        }
+      ],
+      "video": {
+        "points": [
+          "Levels are made of Actors",
+          "Blueprints for speed, C++ for performance",
+          "UCLASS and UPROPERTY expose code to the editor"
+        ],
+        "code": "UPROPERTY(EditAnywhere, BlueprintReadWrite) float Speed;"
+      },
+      "hook": "Almost everything in an Unreal level is an AActor.",
+      "notes": [
+        "Levels are made of Actors.",
+        "Blueprints for speed of building; C++ for performance.",
+        "UCLASS and UPROPERTY expose your C++ to the editor and Blueprints."
+      ]
+    },
+    {
+      "id": "unreal2",
+      "title": "Components and the gameplay framework",
+      "summary": "Compose Actors from Components and use the GameMode, Pawn and Controller split.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Behaviour is split across Components attached to an Actor: a mesh component draws, a movement component moves it. The gameplay framework splits roles: the GameMode sets the rules, the Pawn is the body, and the PlayerController handles input."
+        },
+        {
+          "type": "code",
+          "language": "cpp",
+          "code": "UCLASS()\nclass AMyCharacter : public ACharacter {\n    GENERATED_BODY()\npublic:\n    AMyCharacter() {\n        // Components are created in the constructor\n        Camera = CreateDefaultSubobject<UCameraComponent>(TEXT(\"Camera\"));\n        Camera->SetupAttachment(GetRootComponent());\n    }\n    UPROPERTY(VisibleAnywhere) UCameraComponent* Camera;\n};"
+        },
+        {
+          "type": "text",
+          "text": "Composition beats deep inheritance: add a component to add a behaviour, instead of subclassing many times."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: building a character from components"
+        },
+        {
+          "type": "text",
+          "text": "A character that can be seen by the camera, and turns to face the direction it moves."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "// Constructor: create and attach the camera to the root\nCamera = CreateDefaultSubobject<UCameraComponent>(TEXT(\"Camera\"));\nCamera->SetupAttachment(GetRootComponent());\nCamera->bUsePawnControlRotation = true;   // camera follows the controller's look input"
+        },
+        {
+          "type": "text",
+          "text": "Attaching the camera with SetupAttachment means it moves with the character. Since the camera is a component, you could swap it for a different camera type without changing the character class."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "CreateDefaultSubobject is for the constructor only. Creating components at runtime uses NewObject and registration steps, which are easy to get wrong. Keep defaults in the constructor."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does the GameMode do?",
+          "options": [
+            "Sets the rules of the game",
+            "Draws the mesh",
+            "Stores textures",
+            "Compiles C++"
+          ],
+          "answerIndex": 0,
+          "explanation": "The GameMode defines rules and which classes are used."
+        },
+        {
+          "prompt": "Why use components rather than deep inheritance?",
+          "options": [
+            "Behaviour can be added and mixed without a long class chain",
+            "Components are faster to render",
+            "Components remove the need for C++",
+            "It is required"
+          ],
+          "answerIndex": 0,
+          "explanation": "Composition keeps classes small and reusable."
+        },
+        {
+          "prompt": "Where are default components usually created?",
+          "options": [
+            "In the constructor, with CreateDefaultSubobject",
+            "In Tick only",
+            "In the level file",
+            "In a shader"
+          ],
+          "answerIndex": 0,
+          "explanation": "Constructors create default subobjects so they exist when the Actor is spawned."
+        }
+      ],
+      "video": {
+        "points": [
+          "Components give Actors their behaviour",
+          "GameMode sets the rules",
+          "Compose behaviours instead of deep inheritance"
+        ],
+        "code": "Camera = CreateDefaultSubobject<UCameraComponent>(TEXT(\"Camera\"));"
+      },
+      "hook": "Why Unreal uses components instead of deep inheritance.",
+      "notes": [
+        "Components give an Actor behaviour; add them instead of subclassing.",
+        "GameMode sets the rules; the Pawn is the body; the Controller handles input.",
+        "Create default components in the constructor with CreateDefaultSubobject."
+      ]
+    },
+    {
+      "id": "unreal3",
+      "title": "Materials and GPU particles",
+      "summary": "Build materials with maths nodes and run millions of particles on the GPU with Niagara.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Materials describe how a surface looks. They are graphs of nodes that combine textures and maths, such as Multiply, Lerp and Dot. Niagara is Unreal's particle system. GPU Niagara simulations run millions of particles on the GPU, which is the same parallel idea as CUDA."
+        },
+        {
+          "type": "math",
+          "formula": "Lerp(a, b, t) = a + t·(b − a)\nDot(n, l) = max(0, n·l)  (diffuse lighting)",
+          "note": "Lerp blends two values; the dot product of normal and light direction gives basic diffuse shading."
+        },
+        {
+          "type": "text",
+          "text": "Keep particle counts and overdraw in check. Every extra transparent layer costs fill rate on the GPU."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: lerp and diffuse lighting in numbers"
+        },
+        {
+          "type": "text",
+          "text": "Blend two colours by a factor, then compute simple diffuse brightness."
+        },
+        {
+          "type": "math",
+          "formula": "Lerp(red, blue, 0.25) = red + 0.25 × (blue − red) = (0.75, 0, 0.25)\nsurface normal n = (0, 0, 1), light direction l = (0, 0.6, 0.8)  (unit length)\nDot(n, l) = 0.8 → brightness 80%; Dot(n, l) < 0 clamped to 0 (back-facing)",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Materials chain these operations per pixel. The lerp chooses the mix, and the dot product scales the lighting. Understanding the maths lets you predict why a material looks wrong."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Normals must be normalised, and textures in linear versus sRGB space change the blend. A lerp in sRGB looks darker in the middle than the same lerp in linear space."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does Lerp(a, b, t) return when t = 0.5?",
+          "options": [
+            "The midpoint of a and b",
+            "a",
+            "b",
+            "a + b"
+          ],
+          "answerIndex": 0,
+          "explanation": "a + 0.5·(b − a) is halfway between a and b."
+        },
+        {
+          "prompt": "What does the dot product of a surface normal and a light direction give in diffuse lighting?",
+          "options": [
+            "How much the surface faces the light",
+            "The colour",
+            "The texture size",
+            "The frame rate"
+          ],
+          "answerIndex": 0,
+          "explanation": "Dot(n, l) is largest when the surface faces the light directly."
+        },
+        {
+          "prompt": "Why keep overdraw low?",
+          "options": [
+            "Each transparent layer costs GPU fill rate",
+            "It makes textures bigger",
+            "It changes the physics",
+            "It is only aesthetic"
+          ],
+          "answerIndex": 0,
+          "explanation": "Overdraw repeats pixel work, which costs GPU time."
+        }
+      ],
+      "video": {
+        "points": [
+          "Materials are graphs of maths nodes",
+          "Lerp blends two values",
+          "Niagara runs millions of particles on the GPU"
+        ],
+        "formula": "Lerp(a,b,t) = a + t(b − a)"
+      },
+      "hook": "How a material blends two colours with one line of maths.",
+      "notes": [
+        "Materials are graphs of maths nodes.",
+        "Lerp(a, b, t) = a + t(b − a).",
+        "Dot(normal, light) gives basic diffuse shading.",
+        "Overdraw costs GPU fill rate; keep layers low."
+      ]
+    }
+  ]
+}

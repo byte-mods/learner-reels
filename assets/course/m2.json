@@ -1,0 +1,301 @@
+{
+  "id": "m2",
+  "title": "Module 2: CUDA Basics",
+  "description": "Write, launch and time your first GPU kernels from C++.",
+  "topics": [
+    {
+      "id": "m2t1",
+      "title": "Your first CUDA kernel",
+      "summary": "Write a __global__ function and launch it with <<<blocks, threads>>>.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A kernel is a function that runs on the GPU. Mark it __global__, call it from the CPU (the host), and it runs once per thread. Here is vector addition:"
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "__global__ void vecAdd(const float* a, const float* b, float* c, int n) {\n    int i = blockIdx.x * blockDim.x + threadIdx.x;\n    if (i < n) c[i] = a[i] + b[i];   // extra threads do nothing\n}\n\n// Host side: enough blocks to cover n elements\nint threads = 256;\nint blocks  = (n + threads - 1) / threads;\nvecAdd<<<blocks, threads>>>(d_a, d_b, d_c, n);"
+        },
+        {
+          "type": "heading",
+          "text": "Why the bounds check?"
+        },
+        {
+          "type": "text",
+          "text": "The grid has a few more threads than n because the block count is rounded up. The if (i < n) guard stops extra threads reading or writing past the arrays."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: walking through one launch"
+        },
+        {
+          "type": "text",
+          "text": "For vecAdd with n = 1000 and 256 threads per block, trace a few threads to see what each one does."
+        },
+        {
+          "type": "math",
+          "formula": "blocks = ⌈1000 / 256⌉ = 4, so 1024 threads launch\nthread (block 3, thread 200): i = 3×256 + 200 = 968  → valid, computes c[968]\nthread (block 3, thread 250): i = 1018 ≥ 1000 → guard fails, does nothing",
+          "note": ""
+        },
+        {
+          "type": "text",
+          "text": "Every thread runs the same kernel code. The only difference is its index, so the index maths decides what each thread touches."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Launching more threads than elements is safe with the guard. Launching fewer is silent data loss: the tail is never computed. Check the result against a CPU loop on odd sizes like 1000 and 1023, not just powers of two."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which qualifier marks a function that runs on the GPU and is called from the CPU?",
+          "options": [
+            "__device__",
+            "__global__",
+            "__host__",
+            "__shared__"
+          ],
+          "answerIndex": 1,
+          "explanation": "__global__ marks a kernel: launched from host code, executed on the device."
+        },
+        {
+          "prompt": "n = 1000 and threads = 256. How many blocks are launched?",
+          "options": [
+            "3",
+            "4",
+            "5",
+            "256"
+          ],
+          "answerIndex": 1,
+          "explanation": "(1000 + 255) / 256 = 4. Four blocks give 1024 threads, so the bounds check is needed."
+        },
+        {
+          "prompt": "What happens if the if (i < n) check is removed?",
+          "options": [
+            "Nothing; out-of-range threads are ignored",
+            "Threads may read or write past the end of the arrays",
+            "The kernel runs faster",
+            "The compiler fixes it"
+          ],
+          "answerIndex": 1,
+          "explanation": "Extra threads index past the arrays, causing invalid memory access or silent corruption."
+        }
+      ],
+      "video": {
+        "points": [
+          "__global__ runs on the GPU, called from the CPU",
+          "Launch enough blocks to cover N elements",
+          "Guard with if (i < n) for extra threads"
+        ],
+        "code": "vecAdd<<<blocks, threads>>>(d_a, d_b, d_c, n);"
+      },
+      "hook": "Write your first GPU function.",
+      "notes": [
+        "__global__ marks a kernel: called from the CPU, runs on the GPU.",
+        "Launch with <<<blocks, threads>>>; blocks = ⌈N / threads⌉.",
+        "Guard with if (i < n): the last block usually has spare threads."
+      ]
+    },
+    {
+      "id": "m2t2",
+      "title": "Host and device memory",
+      "summary": "Allocate on the GPU, copy data across PCIe, and free it.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "CPU and GPU have separate memory. A kernel can only read and write device memory, so you copy data across the PCIe bus."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "float *d_a;\nsize_t bytes = n * sizeof(float);\ncudaMalloc(&d_a, bytes);                             // allocate on GPU\ncudaMemcpy(d_a, h_a, bytes, cudaMemcpyHostToDevice);  // CPU -> GPU\n/* ... launch kernels ... */\ncudaMemcpy(h_a, d_a, bytes, cudaMemcpyDeviceToHost);  // GPU -> CPU\ncudaFree(d_a);"
+        },
+        {
+          "type": "math",
+          "formula": "transfer time ≈ bytes / PCIe bandwidth\n1 GB at ~25 GB/s ≈ 40 ms",
+          "note": "Transfers are often the bottleneck. Keep data on the GPU as long as you can."
+        },
+        {
+          "type": "text",
+          "text": "In real code always check the cudaError_t return values. Silent failures are common when you skip the check."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: the cost of a round trip"
+        },
+        {
+          "type": "text",
+          "text": "Suppose you transfer 1 GB to the GPU, run a kernel that takes 5 ms, and copy 1 GB back."
+        },
+        {
+          "type": "math",
+          "formula": "PCIe 4.0 x16 ≈ 25 GB/s each way (practical)\ncopy in  ≈ 1 GB / 25 GB/s = 40 ms\ncompute  = 5 ms\ncopy out ≈ 40 ms\ntotal ≈ 85 ms, of which 5 ms is useful work",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The kernel is only about 6% of the total time. The fix is structural: keep the data on the GPU across many kernels, or overlap copies with compute (Module 4)."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Allocating and freeing inside a loop is slow. Reuse buffers. Also remember that cudaMalloc and cudaMemcpy are synchronous by default and block the CPU."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Which call copies data from CPU to GPU?",
+          "options": [
+            "cudaMemcpy(..., cudaMemcpyDeviceToHost)",
+            "cudaMemcpy(..., cudaMemcpyHostToDevice)",
+            "cudaMalloc",
+            "cudaFree"
+          ],
+          "answerIndex": 1,
+          "explanation": "cudaMemcpyHostToDevice copies from host memory to device memory."
+        },
+        {
+          "prompt": "How many bytes do you need for 1,000 floats?",
+          "options": [
+            "1,000",
+            "2,000",
+            "4,000",
+            "8,000"
+          ],
+          "answerIndex": 2,
+          "explanation": "bytes = n × sizeof(float) = 1000 × 4 = 4000."
+        },
+        {
+          "prompt": "Why avoid copying data back and forth between CPU and GPU?",
+          "options": [
+            "GPUs cannot store floats",
+            "PCIe is much slower than GPU memory access",
+            "It is illegal in CUDA",
+            "It deletes the kernel"
+          ],
+          "answerIndex": 1,
+          "explanation": "PCIe bandwidth is far below GPU memory bandwidth, so each extra transfer costs compute time."
+        }
+      ],
+      "video": {
+        "points": [
+          "cudaMalloc allocates GPU memory",
+          "cudaMemcpy moves data between CPU and GPU",
+          "PCIe is much slower than GPU memory"
+        ],
+        "code": "cudaMemcpy(d_a, h_a, bytes, cudaMemcpyHostToDevice);"
+      },
+      "hook": "Why does copying data often cost more than the maths?",
+      "notes": [
+        "GPU kernels only touch device memory: cudaMalloc, then cudaMemcpy H2D and D2H.",
+        "PCIe is far slower than GPU memory, so keep data on the GPU.",
+        "Bytes = count × sizeof(type)."
+      ]
+    },
+    {
+      "id": "m2t3",
+      "title": "Timing and error checking",
+      "summary": "Measure kernel time with CUDA events and catch errors properly.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "GPU work is asynchronous: a kernel launch returns before it finishes. To time it, record CUDA events around the launch and synchronise."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "cudaEvent_t start, stop;\ncudaEventCreate(&start);\ncudaEventCreate(&stop);\ncudaEventRecord(start);\nvecAdd<<<blocks, threads>>>(d_a, d_b, d_c, n);\ncudaEventRecord(stop);\ncudaEventSynchronize(stop);\nfloat ms = 0;\ncudaEventElapsedTime(&ms, start, stop);\n\n// Check the launch itself\ncudaError_t err = cudaGetLastError();\nif (err != cudaSuccess) printf(\"%s\\n\", cudaGetErrorString(err));"
+        },
+        {
+          "type": "math",
+          "formula": "effective bandwidth = bytes moved / time",
+          "note": "Compare this with the GPU peak to see how close your kernel is to the hardware limit."
+        },
+        {
+          "type": "text",
+          "text": "Always time after a warm-up run. The first launch pays one-off setup costs."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a timing harness you can trust"
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "for (int i = 0; i < 3; ++i) vecAdd<<<blocks, threads>>>(a, b, c, n);   // warm-up\ncudaDeviceSynchronize();\n\nconst int reps = 20;\ncudaEventRecord(start);\nfor (int i = 0; i < reps; ++i) vecAdd<<<blocks, threads>>>(a, b, c, n);\ncudaEventRecord(stop);\ncudaEventSynchronize(stop);\nfloat ms; cudaEventElapsedTime(&ms, start, stop);\nfloat per_launch = ms / reps;"
+        },
+        {
+          "type": "math",
+          "formula": "bandwidth = (3 × n × 4 bytes) / (per_launch / 1000)\n(reads a and b, writes c; 4 bytes per float)",
+          "note": "Counting all three arrays is the common mistake: vecAdd moves three arrays, not one."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Timing one launch measures launch overhead as much as the kernel. Averaging many launches and warming up first gives a number you can compare. Report the GPU model with every result."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Why must you synchronise before reading a kernel time with events?",
+          "options": [
+            "Kernel launches are asynchronous, so the event may be recorded too early",
+            "Events only work on the CPU",
+            "Timing needs the GPU to be off",
+            "Synchronise deletes the timing"
+          ],
+          "answerIndex": 0,
+          "explanation": "The launch returns immediately. Waiting on the stop event makes sure the measured work is done."
+        },
+        {
+          "prompt": "A kernel moves 2 GB in 4 ms. What is the effective bandwidth?",
+          "options": [
+            "0.5 GB/s",
+            "500 GB/s",
+            "8 GB/s",
+            "2000 GB/s"
+          ],
+          "answerIndex": 1,
+          "explanation": "2 GB / 0.004 s = 500 GB/s."
+        },
+        {
+          "prompt": "Which call reports an error from the most recent kernel launch?",
+          "options": [
+            "cudaMalloc",
+            "cudaGetLastError",
+            "cudaFree",
+            "cudaEventCreate"
+          ],
+          "answerIndex": 1,
+          "explanation": "cudaGetLastError returns the error from the last launch so you can check the kernel was accepted."
+        }
+      ],
+      "video": {
+        "points": [
+          "Kernel launches are asynchronous",
+          "Record events around the launch",
+          "Check cudaGetLastError after every launch"
+        ],
+        "formula": "bandwidth = bytes / time"
+      },
+      "hook": "How do you measure GPU speed without fooling yourself?",
+      "notes": [
+        "Kernel launches are asynchronous: time with CUDA events and synchronise.",
+        "Warm up before timing.",
+        "Effective bandwidth = bytes moved / time. Compare it with the hardware peak.",
+        "Always check cudaGetLastError after a launch."
+      ]
+    }
+  ]
+}

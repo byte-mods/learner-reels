@@ -1,0 +1,289 @@
+{
+  "id": "m9",
+  "title": "Module 9: Research and Papers",
+  "description": "Read papers critically, design fair experiments, and write up results others can reproduce.",
+  "topics": [
+    {
+      "id": "m9t1",
+      "title": "Reading a paper critically",
+      "summary": "Find the claim, the evidence and the gap, in that order.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Read a paper in three passes. First, the abstract and figures: what is claimed? Second, the method and experiments: how is it tested? Third, the details: is the comparison fair, and are the baselines strong?\n\nAsk for every claim: what would change my mind? Which baseline is missing? Is the gain bigger than the run-to-run noise?"
+        },
+        {
+          "type": "heading",
+          "text": "Noise check"
+        },
+        {
+          "type": "math",
+          "formula": "gain significant if  |Δ| > k · σ  (σ = std over several seeds)",
+          "note": "A 0.2% gain from one seed means little. Report mean and spread over seeds."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a worked critique"
+        },
+        {
+          "type": "text",
+          "text": "Suppose a paper reports 3.1 points of accuracy gain from a new normalisation layer, on one seed, over one baseline. Work through what you can and cannot conclude."
+        },
+        {
+          "type": "math",
+          "formula": "gain = 3.1 points, single seed, σ unknown\nrule: significant only if |Δ| > k·σ across seeds\nif seed-to-seed σ = 1.5 points, then 3.1 ≈ 2σ: weak evidence\nif the baseline was not re-tuned for the new layer, the comparison is unfair in the authors' favour",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "The right conclusion is \"promising, needs more seeds and a fair baseline\", not \"a new state of the art\". Writing this kind of critique is the core research skill."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Do not trust a single table. Check for the same evaluation set, the same training budget, and whether the authors report variance. Also check whether the headline metric matches the claim in the title."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What is the first thing to identify when reading a paper critically?",
+          "options": [
+            "The author's city",
+            "The main claim",
+            "The font",
+            "The number of references"
+          ],
+          "answerIndex": 1,
+          "explanation": "Know exactly what is being claimed before checking the evidence."
+        },
+        {
+          "prompt": "Why report results across several random seeds?",
+          "options": [
+            "To make the table longer",
+            "To separate real gains from random run-to-run noise",
+            "Seeds make the model bigger",
+            "It is never needed"
+          ],
+          "answerIndex": 1,
+          "explanation": "A single run can look better by chance; the spread tells you whether a gain is real."
+        },
+        {
+          "prompt": "Which question checks whether a comparison is fair?",
+          "options": [
+            "Is the baseline strong and tuned similarly?",
+            "Is the paper long?",
+            "Is the title catchy?",
+            "Who funded it?"
+          ],
+          "answerIndex": 0,
+          "explanation": "A gain over a weak or untuned baseline proves little."
+        }
+      ],
+      "video": {
+        "points": [
+          "Pass 1: the claim. Pass 2: the method. Pass 3: the details",
+          "Are the baselines strong and fair?",
+          "Report mean and spread over seeds"
+        ],
+        "formula": "significant if |Δ| > k·σ"
+      },
+      "hook": "How to tell a real paper result from a lucky seed.",
+      "notes": [
+        "Read in three passes: claim, method, details.",
+        "Check whether baselines are strong and tuned fairly.",
+        "Report mean and spread over several seeds before trusting a gain."
+      ]
+    },
+    {
+      "id": "m9t2",
+      "title": "Designing experiments and ablations",
+      "summary": "Change one thing at a time, and remove each part of your idea to see what it contributes.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A fair experiment changes one variable, holds everything else fixed, and uses the same compute budget for every method. An ablation removes one component of your method at a time. If removing a part does not hurt, that part is not doing the work you claimed."
+        },
+        {
+          "type": "code",
+          "language": "python",
+          "code": "# Example ablation grid\nmethods = [\"baseline\", \"+ new norm\", \"+ new norm + new attention\", \"full\"]\nseeds   = [0, 1, 2]\n# report mean ± std for each method on the same eval set"
+        },
+        {
+          "type": "math",
+          "formula": "fair comparison ⇔ same data, same compute budget, same tuning effort",
+          "note": "Matching compute matters: a model trained twice as long is not a fair baseline."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a 2×2 ablation"
+        },
+        {
+          "type": "text",
+          "text": "You propose two components, A and B. Run all four combinations, each over three seeds, and read the interaction."
+        },
+        {
+          "type": "math",
+          "formula": "baseline:        71.0\n+A only:         72.1   (gain 1.1)\n+B only:         71.4   (gain 0.4)\n+A and B:        73.6   (gain 2.6)\ninteraction = 2.6 − 1.1 − 0.4 = 1.1 > 0 → the components help more together",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "A 2×2 design tells you whether the parts add up or depend on each other. Reporting only \"full method vs baseline\" hides both facts."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Tune the baseline as hard as your method. Giving your method the only real hyperparameter search is the most common way ablations mislead."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does an ablation test?",
+          "options": [
+            "Whether removing a component of your method hurts the result",
+            "The font size",
+            "The GPU temperature",
+            "Only the training speed"
+          ],
+          "answerIndex": 0,
+          "explanation": "If removing a part does not change the result, that part is not contributing."
+        },
+        {
+          "prompt": "Why should every method get the same compute budget?",
+          "options": [
+            "So comparisons are fair",
+            "To save electricity only",
+            "Because budgets are required by law",
+            "It does not matter"
+          ],
+          "answerIndex": 0,
+          "explanation": "A method trained longer can look better for the wrong reason."
+        },
+        {
+          "prompt": "What should you change in one experiment?",
+          "options": [
+            "Everything at once",
+            "One variable, with the rest held fixed",
+            "The dataset and the metric",
+            "The random seed only"
+          ],
+          "answerIndex": 1,
+          "explanation": "Changing one variable at a time makes the cause of any difference clear."
+        }
+      ],
+      "video": {
+        "points": [
+          "Change one variable at a time",
+          "Ablate each component to see what it adds",
+          "Give every method the same compute"
+        ],
+        "code": "methods = [\"baseline\", \"+ new\", \"full\"]"
+      },
+      "hook": "How to prove which part of your method actually matters.",
+      "notes": [
+        "Change one variable at a time.",
+        "An ablation removes one component to see if it contributes.",
+        "Give every method the same data and compute budget."
+      ]
+    },
+    {
+      "id": "m9t3",
+      "title": "Writing a paper and reproducibility",
+      "summary": "Structure the paper, state claims precisely and release what others need to reproduce it.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A research paper usually follows: problem, related work, method, experiments, discussion and limitations. Each claim in the abstract must be backed by a table or figure. State the exact setup: hardware, dataset splits, hyperparameters and the number of seeds.\n\nReproducibility means someone else can rerun your results. Share code, configs and seeds, and report what did not work too."
+        },
+        {
+          "type": "heading",
+          "text": "Checklist"
+        },
+        {
+          "type": "text",
+          "text": "• Every claim has evidence\n• Baselines are tuned and fair\n• Hardware, data and hyperparameters are listed\n• Limitations are stated honestly\n• Code and configs are released"
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a reproducibility record"
+        },
+        {
+          "type": "text",
+          "text": "A good reproducibility note records enough to rerun the work without asking you."
+        },
+        {
+          "type": "code",
+          "language": "cuda",
+          "code": "# experiment.yaml (example)\nseed: [0, 1, 2]\nhardware: 1x NVIDIA GPU, CUDA 12.x, driver version recorded\ndata: dataset name, version, split sizes, preprocessing script commit\nhyperparameters: learning rate, batch size, steps, optimiser settings\nmetrics: mean ± std over seeds, evaluation script commit"
+        },
+        {
+          "type": "text",
+          "text": "Record the exact commit of the code, the data version, and the environment. A result you cannot regenerate is an anecdote, not a finding."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Reporting the best of several runs without saying so is the most common form of unintentional fraud in papers. Report all runs, or say explicitly how you selected the run and on which data."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What must every claim in the abstract have?",
+          "options": [
+            "A famous author",
+            "Backing evidence in a table or figure",
+            "A long title",
+            "A colour image"
+          ],
+          "answerIndex": 1,
+          "explanation": "Unsupported claims are the most common reason papers fail review."
+        },
+        {
+          "prompt": "What makes a result reproducible?",
+          "options": [
+            "Someone else can rerun it from your code, configs and seeds",
+            "Only the final number is given",
+            "The paper is long",
+            "It was run once on a secret machine"
+          ],
+          "answerIndex": 0,
+          "explanation": "Reproducibility needs the full setup, not only the headline result."
+        },
+        {
+          "prompt": "Why state limitations?",
+          "options": [
+            "It is required by law",
+            "It shows where the method does not work and builds trust",
+            "It makes the paper shorter",
+            "Reviewers never read them"
+          ],
+          "answerIndex": 1,
+          "explanation": "Honest limits help readers use the method correctly."
+        }
+      ],
+      "video": {
+        "points": [
+          "Every claim needs evidence",
+          "List hardware, data and hyperparameters",
+          "Release code and configs so others can reproduce"
+        ],
+        "formula": "claim ⇒ evidence"
+      },
+      "hook": "What makes a paper someone else can actually reproduce.",
+      "notes": [
+        "Every claim in the abstract needs evidence in a table or figure.",
+        "Report hardware, data splits, hyperparameters and seeds.",
+        "Release code and configs, and state limitations honestly."
+      ]
+    }
+  ]
+}

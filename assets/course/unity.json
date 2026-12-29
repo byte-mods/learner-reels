@@ -1,0 +1,292 @@
+{
+  "id": "unity",
+  "title": "Unity Pro Track",
+  "description": "Learn the Unity editor, C# scripting and GPU-friendly rendering, from first scene to compute shaders.",
+  "topics": [
+    {
+      "id": "unity1",
+      "title": "Unity editor and C# basics",
+      "summary": "Scenes, GameObjects and the C# you need to script them.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Unity organises a game as scenes made of GameObjects. Each GameObject has components, and you add behaviour by writing C# scripts that derive from MonoBehaviour and attach to a GameObject."
+        },
+        {
+          "type": "code",
+          "language": "csharp",
+          "code": "using UnityEngine;\n\npublic class Spinner : MonoBehaviour {\n    public float speed = 90f;          // shows in the Inspector\n\n    void Update() {\n        transform.Rotate(0f, speed * Time.deltaTime, 0f);\n    }\n}"
+        },
+        {
+          "type": "math",
+          "formula": "rotation per frame = speed × Δt",
+          "note": "Time.deltaTime makes the motion frame-rate independent: 90°/s at any FPS."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: frame-rate independence in numbers"
+        },
+        {
+          "type": "text",
+          "text": "A spinner rotates at 90 degrees per second. Compare two frame rates."
+        },
+        {
+          "type": "math",
+          "formula": "at 30 FPS: Δt ≈ 0.0333 s → 90 × 0.0333 = 3.0° per frame, 30 frames → 90° per second\nat 144 FPS: Δt ≈ 0.00694 s → 0.625° per frame, 144 frames → 90° per second",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Without Time.deltaTime, the same script would spin 4.8 times faster on a 144 Hz monitor than on a 30 Hz one. Scaling by time is what makes behaviour consistent across machines."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Public fields show in the Inspector, and changing them in the editor is not saved as code. Use [SerializeField] for private fields you want to tune, and avoid GetComponent calls inside Update, which run every frame."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What base class must a script use to attach to a GameObject and receive Unity callbacks?",
+          "options": [
+            "MonoBehaviour",
+            "Object",
+            "Scene",
+            "Camera"
+          ],
+          "answerIndex": 0,
+          "explanation": "MonoBehaviour gives access to lifecycle methods such as Start and Update."
+        },
+        {
+          "prompt": "Why multiply by Time.deltaTime?",
+          "options": [
+            "To make motion frame-rate independent",
+            "To change the colour",
+            "To save memory",
+            "It is optional with no effect"
+          ],
+          "answerIndex": 0,
+          "explanation": "Scaling by the time since the last frame keeps speed the same at any frame rate."
+        },
+        {
+          "prompt": "Which method runs once per frame?",
+          "options": [
+            "Update",
+            "Awake only",
+            "OnDestroy",
+            "Build"
+          ],
+          "answerIndex": 0,
+          "explanation": "Update runs every frame; Start runs once before the first Update."
+        }
+      ],
+      "video": {
+        "points": [
+          "Scenes hold GameObjects with components",
+          "Scripts derive from MonoBehaviour",
+          "Multiply by Time.deltaTime for smooth motion"
+        ],
+        "code": "transform.Rotate(0f, speed * Time.deltaTime, 0f);"
+      },
+      "hook": "Make an object spin in Unity with one script.",
+      "notes": [
+        "Scenes hold GameObjects; components add behaviour.",
+        "Scripts derive from MonoBehaviour.",
+        "Multiply motion by Time.deltaTime so it is the same at any frame rate."
+      ]
+    },
+    {
+      "id": "unity2",
+      "title": "Lifecycle, physics and coroutines",
+      "summary": "Run code at the right time: Awake, Start, Update, FixedUpdate and LateUpdate.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "Unity calls your methods in a fixed order. Awake runs first, then Start before the first frame. Update runs every frame for input and logic. FixedUpdate runs at a fixed time step and is where you should apply physics forces. LateUpdate runs after all Updates, which suits cameras that follow a target."
+        },
+        {
+          "type": "code",
+          "language": "csharp",
+          "code": "using UnityEngine;\n\npublic class Mover : MonoBehaviour {\n    Rigidbody body;\n    void Awake() { body = GetComponent<Rigidbody>(); }\n    void FixedUpdate() {\n        body.AddForce(Vector3.forward * 10f);   // physics belongs in FixedUpdate\n    }\n}"
+        },
+        {
+          "type": "math",
+          "formula": "physics step = fixed Δt (default 0.02 s = 50 Hz)",
+          "note": "Physics runs on the fixed step, so forces should not depend on the frame rate."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: why forces belong in FixedUpdate"
+        },
+        {
+          "type": "text",
+          "text": "Apply a constant force of 10 N for 1 second, on a 1 kg body, under two different frame rates."
+        },
+        {
+          "type": "math",
+          "formula": "Impulse per physics step = F × Δt_fixed = 10 × 0.02 = 0.2 N·s\nsteps per second = 1 / 0.02 = 50\nvelocity after 1 s = (50 × 0.2) / 1 kg = 10 m/s  at any frame rate",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "Physics integrates on the fixed step, so a force applied in FixedUpdate is applied the same way whatever the frame rate. In Update, the number of applications depends on how fast the game runs."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Moving a Rigidbody by setting transform.position fights the physics engine. Use Rigidbody.MovePosition or forces instead. Also, input read in FixedUpdate can be missed between frames; read input in Update and act on it in FixedUpdate."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "Where should physics forces be applied?",
+          "options": [
+            "Update",
+            "FixedUpdate",
+            "OnGUI",
+            "Awake"
+          ],
+          "answerIndex": 1,
+          "explanation": "FixedUpdate runs on the fixed physics step, so results do not depend on frame rate."
+        },
+        {
+          "prompt": "Which method runs after all Update calls in a frame?",
+          "options": [
+            "LateUpdate",
+            "Awake",
+            "Start",
+            "OnApplicationQuit"
+          ],
+          "answerIndex": 0,
+          "explanation": "LateUpdate is the usual place for camera follow logic."
+        },
+        {
+          "prompt": "Which method runs once before the first frame and after Awake?",
+          "options": [
+            "Start",
+            "FixedUpdate",
+            "LateUpdate",
+            "OnDisable"
+          ],
+          "answerIndex": 0,
+          "explanation": "Start runs once, before the first Update."
+        }
+      ],
+      "video": {
+        "points": [
+          "Awake, then Start, then Update each frame",
+          "FixedUpdate runs on a fixed physics step",
+          "LateUpdate runs after all Updates"
+        ],
+        "formula": "physics step = 0.02 s"
+      },
+      "hook": "Which Unity method should your physics code live in?",
+      "notes": [
+        "Order: Awake, Start, then Update every frame.",
+        "FixedUpdate runs on a fixed physics step (0.02 s by default).",
+        "LateUpdate runs after all Updates: use it for cameras."
+      ]
+    },
+    {
+      "id": "unity3",
+      "title": "Compute shaders and GPU work in Unity",
+      "summary": "Run parallel work on the GPU from Unity with compute shaders.",
+      "lesson": [
+        {
+          "type": "text",
+          "text": "A compute shader runs general-purpose parallel code on the GPU, outside the normal draw pipeline. You write it in HLSL, group threads with [numthreads], and launch groups from C#. This is the bridge between Unity and the CUDA ideas from earlier modules."
+        },
+        {
+          "type": "code",
+          "language": "hlsl",
+          "code": "// Compute shader (HLSL)\n#pragma kernel Brighten\nRWTexture2D<float4> Result;\n\n[numthreads(8, 8, 1)]\nvoid Brighten(uint3 id : SV_DispatchThreadID) {\n    Result[id.xy] = Result[id.xy] * 1.2;\n}\n\n// C# side\n// int groups = Mathf.CeilToInt(width / 8f);\n// shader.Dispatch(kernel, groups, groups, 1);"
+        },
+        {
+          "type": "math",
+          "formula": "groups = ⌈size / numthreads⌉ per dimension",
+          "note": "Each [numthreads] group maps onto a CUDA-style block: the same coverage maths as Module 1."
+        },
+        {
+          "type": "heading",
+          "text": "Deep dive: a compute dispatch from start to finish"
+        },
+        {
+          "type": "text",
+          "text": "Dispatch a compute shader over a 1920 × 1080 texture with [numthreads(8,8,1)]."
+        },
+        {
+          "type": "math",
+          "formula": "groups x = ⌈1920 / 8⌉ = 240\ngroups y = ⌈1080 / 8⌉ = 135  (1080 / 8 = 135 exactly)\ntotal threads = 240 × 8 × 135 × 8 = 2 073 600 = 1920 × 1080 ✓",
+          "note": "Worked example"
+        },
+        {
+          "type": "text",
+          "text": "A different size like 1921 × 1081 needs 241 × 136 groups, so threads past the edge must be skipped with a bounds check on the thread ID, exactly as in the CUDA kernels from Module 2."
+        },
+        {
+          "type": "heading",
+          "text": "Common pitfalls"
+        },
+        {
+          "type": "text",
+          "text": "Compute shaders read and write through buffers you bind from C#. Forgetting to bind a buffer, or binding it with the wrong format, gives black output with no error. Check the bindings first when a shader does nothing."
+        }
+      ],
+      "quiz": [
+        {
+          "prompt": "What does [numthreads(8, 8, 1)] define?",
+          "options": [
+            "The threads in one group",
+            "The number of textures",
+            "The shader colour",
+            "The frame rate"
+          ],
+          "answerIndex": 0,
+          "explanation": "It sets how many threads run in each thread group."
+        },
+        {
+          "prompt": "How many groups cover a 1001-wide texture with 8-wide groups?",
+          "options": [
+            "125",
+            "126",
+            "1000",
+            "8"
+          ],
+          "answerIndex": 1,
+          "explanation": "ceil(1001 / 8) = 126 groups. The last group is partly outside the texture, so the shader must bounds-check."
+        },
+        {
+          "prompt": "Where does a compute shader run?",
+          "options": [
+            "Only on the CPU",
+            "On the GPU, outside the normal draw pipeline",
+            "In the Inspector",
+            "In the editor only"
+          ],
+          "answerIndex": 1,
+          "explanation": "Compute shaders run general parallel work on the GPU."
+        }
+      ],
+      "video": {
+        "points": [
+          "Compute shaders run parallel work on the GPU",
+          "[numthreads] sets the thread group size",
+          "Dispatch enough groups to cover the data"
+        ],
+        "formula": "groups = ⌈size / 8⌉"
+      },
+      "hook": "Run thousands of parallel jobs on the GPU from inside Unity.",
+      "notes": [
+        "Compute shaders run general parallel code outside the draw pipeline.",
+        "[numthreads(8,8,1)] sets the group size.",
+        "Dispatch ⌈size / 8⌉ groups per dimension, and bounds-check the edge."
+      ]
+    }
+  ]
+}
